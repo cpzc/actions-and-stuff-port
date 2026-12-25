@@ -4,8 +4,8 @@
 //! the game. The pack's animations, controllers, entities, attachables and models ship in the
 //! mod's assets as `ans/bundle_NN.json`, and its textures as `actions_and_stuff:entity/...`.
 //!
-//! Step 2 test: load the pack in the game, then draw two A&S item models with their own
-//! textures, posed by their own animations, in front of the camera. Writes progress to
+//! This file draws the player, first and third person, and the held items; `mobs.rs` draws the
+//! mobs. Both write progress to
 //! `%TEMP%\actions_and_stuff-debug.log` (mods have no logger of their own).
 
 // The engine's modules sit at the crate root so their `crate::` paths resolve as in its own crate.
@@ -72,8 +72,20 @@ fn setting(name: &str) -> &'static [String] {
     SETTINGS.get().and_then(|m| m.get(name)).map(|v| v.as_slice()).unwrap_or(&[])
 }
 
+fn debug_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("actions_and_stuff-debug.log")
+}
+
+/// Starts a new debug log when the last ones have grown past 1 MiB; one old log is kept.
+fn rotate_debug_log() {
+    let path = debug_path();
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+    }
+}
+
 fn debug(line: &str) {
-    let path = std::env::temp_dir().join("actions_and_stuff-debug.log");
+    let path = debug_path();
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{line}");
     }
@@ -335,6 +347,8 @@ struct Moves {
     on_fire: bool,
     jumping: bool,
     invisible: bool,
+    /// Rain falls on it (Java `isInRain`).
+    in_rain: bool,
     /// Eyes under water.
     under_water: bool,
     /// 0 full moon .. 7.
@@ -390,7 +404,8 @@ impl molang::Host for GameState {
             "health" => Value::Num(self.mv.health),
             "max_health" => Value::Num(self.mv.max_health),
             "is_on_ground" => Value::bool(self.mv.on_ground),
-            "is_in_water" | "is_in_water_or_rain" => Value::bool(self.mv.in_water),
+            "is_in_water" => Value::bool(self.mv.in_water),
+            "is_in_water_or_rain" => Value::bool(self.mv.in_water || self.mv.in_rain),
             "is_swimming" => Value::bool(self.mv.swimming),
             "is_in_contact_with_water" => Value::bool(self.mv.wet),
             "is_in_lava" => Value::bool(self.mv.in_lava),
@@ -560,18 +575,7 @@ impl molang::Host for GameState {
                 let rel = name.starts_with("relative_");
                 let base = if rel { self.mv.position } else { [0.0; 3] };
                 let pos = [(base[0] + off(0)).floor() as i32, (base[1] + off(1)).floor() as i32, (base[2] + off(2)).floor() as i32];
-                let bits = blocks_at(pos).unwrap_or(0);
-                let tags = args.iter().skip(3).filter_map(|a| match a {
-                    Value::Str(t) => Some(tag_bit(t)),
-                    _ => None,
-                });
-                Value::bool(if name.ends_with("all_tags") {
-                    let mut any = false;
-                    let all = tags.inspect(|_| any = true).all(|t| t != 0 && bits & t != 0);
-                    any && all
-                } else {
-                    tags.into_iter().any(|t| bits & t != 0)
-                })
+                Value::bool(tags_match(blocks_at(pos).unwrap_or(0), &args[args.len().min(3)..], name.ends_with("all_tags")))
             }
             "fuse_time" | "is_croaking" | "is_leashed" => Value::Num(0.0),
             "equipment_count" => Value::Num(self.mv.armor as f64),
@@ -600,15 +604,9 @@ impl molang::Host for GameState {
                 };
                 Value::bool(!v.is_empty() && args.iter().any(|a| matches!(a, Value::Str(s) if **s == *v || **s == *bedrock)))
             }
-            "entity_biome_has_any_identifier" => {
-                let b = BIOME.lock().unwrap();
-                Value::bool(!b.0.is_empty() && args.iter().any(|a| matches!(a, Value::Str(s) if **s == *b.0)))
-            }
-            // Bedrock biome tags, as update_biome maps Java's; A&S's own tags never match.
-            "entity_biome_has_any_tags" | "entity_biome_has_all_tags" => {
-                let b = BIOME.lock().unwrap();
-                let has = |a: &Value| matches!(a, Value::Str(s) if b.1.iter().any(|t| **s == **t));
-                Value::bool(if name.ends_with("all_tags") { !args.is_empty() && args.iter().all(has) } else { args.iter().any(has) })
+            // Bedrock biome ids and tags, as `biome_at` maps Java's; A&S's own tags never match.
+            "entity_biome_has_any_identifier" | "entity_biome_has_any_tags" | "entity_biome_has_all_tags" => {
+                Value::bool(BIOME.lock().unwrap().as_ref().is_some_and(|b| b.query(name, args)))
             }
             // The held item's cooldown in seconds: what is left, and its whole length.
             "cooldown_time_remaining" => Value::Num(self.mv.cooldown[0]),
@@ -747,6 +745,25 @@ impl View {
 /// Java's arm swing lasts 6 ticks.
 pub(crate) const SWING_SECS: f64 = 0.3;
 
+/// The local player's swing: faster with Haste or Conduit Power, slower with Mining Fatigue.
+fn swing_secs(host: &dyn ClientHost) -> f64 {
+    let Some(me) = host.local_player() else { return SWING_SECS };
+    let (mut fast, mut slow) = (None, None);
+    for f in mod_api::LivingRef::new(me.entity()).effects(host).unwrap_or_default() {
+        match f.id.id(host).to_string().trim_start_matches("minecraft:") {
+            "haste" | "conduit_power" => fast = fast.max(Some(f.amplifier)),
+            "mining_fatigue" => slow = Some(f.amplifier),
+            _ => {}
+        }
+    }
+    let ticks = match (fast, slow) {
+        (Some(a), _) => 6 - (1 + a),
+        (None, Some(a)) => 6 + (1 + a) * 2,
+        _ => 6,
+    };
+    ticks.max(1) as f64 / 20.0
+}
+
 static LOAD_STARTED: AtomicBool = AtomicBool::new(false);
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 static HAND_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -755,6 +772,7 @@ static TP_CALLS: AtomicU64 = AtomicU64::new(0);
 /// Reads the bundles on the game thread (the host is only reachable there), then parses them on
 /// a thread of their own so the game doesn't stall.
 fn start_loading(host: &dyn ClientHost) {
+    rotate_debug_log();
     let started = Instant::now();
     let mut texts = Vec::new();
     for i in 0..64 {
@@ -918,6 +936,23 @@ fn tex_for(texture: &str, own: &std::collections::HashMap<String, [f32; 3]>, opa
 
 /// The tint of a flat item's 1-texel edge faces (about 60%).
 const EDGE_TINT: u32 = 0x9A9A9A;
+
+/// `uv_anim`: uv * scale + offset (whole textures), wrapped back into the texture.
+pub(crate) fn uv_anim(draw: &runner::Draw, geo_size: [f32; 2]) -> impl Fn([f32; 4]) -> [f32; 4] + use<> {
+    let anim = draw.uv_anim.filter(|a| *a != [0.0, 0.0, 1.0, 1.0]);
+    move |uv: [f32; 4]| -> [f32; 4] {
+        let Some([ou, ov, su, sv]) = anim else { return uv };
+        let mut u = [uv[0] * su + ou * geo_size[0], uv[1] * sv + ov * geo_size[1], uv[2] * su + ou * geo_size[0], uv[3] * sv + ov * geo_size[1]];
+        for (i, size) in [(0, geo_size[0]), (1, geo_size[1])] {
+            if size > 0.0 {
+                let shift = (u[i].min(u[i + 2]) / size).floor() * size;
+                u[i] -= shift;
+                u[i + 2] -= shift;
+            }
+        }
+        u
+    }
+}
 
 /// Mod textures over this many pixels a side are shipped as tiles (see tools/bundle_pack.py).
 const TILE: f32 = 256.0;
@@ -1436,7 +1471,7 @@ fn draw_model(
     // nothing, so it is left out.
     let low = texture.to_ascii_lowercase();
     let additive_tex = loaded.own_textures.contains_key(&format!("{low}__a")).then(|| tex_for(&format!("{low}__a"), &loaded.own_textures, false));
-    // `emissive_alpha` faces from their solid copy (`__e`, tools/emissive_copies.ps1) where
+    // `emissive_alpha` faces from their solid copy (`__e`, tools/bundle_pack.py) where
     // the texture is also cut out elsewhere and kept its faint alpha (the torch flame's is 1).
     let emissive_tex = loaded.own_textures.contains_key(&format!("{low}__e")).then(|| tex_for(&format!("{low}__e"), &loaded.own_textures, false));
     // Fourth: `emissive_alpha` (lit fully, as on mobs).
@@ -1454,6 +1489,7 @@ fn draw_model(
     }).collect();
     let mats = geo.bone_matrices(pose);
     let light = d.light();
+    let anim_uv = uv_anim(draw, geo_size);
     begin_skin();
     geo.mesh_with(&mats, |b| info[b].0, |b, corners, uv| {
         let placed = corners.map(place);
@@ -1475,7 +1511,7 @@ fn draw_model(
         if info[b].3 {
             d.set_light(FULL);
         }
-        let (drawn, miss, spr) = draw_face(&mut *d, tex, placed, uv, geo_size, tint);
+        let (drawn, miss, spr) = draw_face(&mut *d, tex, placed, anim_uv(uv), geo_size, tint);
         if info[b].2 || info[b].3 {
             d.set_light(light);
         }
@@ -1584,6 +1620,8 @@ fn draw_model(
         let (w, h) = (mw, mh);
         quad([at(0.0, 0.0, 1.0), at(0.0, h, 1.0), at(w, h, 1.0), at(w, 0.0, 1.0)], uv, tint);
         quad([at(w, 0.0, -1.0), at(w, h, -1.0), at(0.0, h, -1.0), at(0.0, 0.0, -1.0)], [uv[2], uv[1], uv[0], uv[3]], tint);
+        // The edges take the item's own tint too.
+        let edge = mobs::mul_rgb(tint, EDGE_TINT);
         // A texel's UV in the mesh's texture units, inset so it samples only that pixel.
         let (gu, gv) = ((uv[2] - uv[0]) / mw, (uv[3] - uv[1]) / mh);
         for y in 0..mask.h as i64 {
@@ -1613,9 +1651,9 @@ fn draw_model(
                     // The edges darker than the faces, as Java's item models shade them, so
                     // they read as the item's thickness rather than bright stripes.
                     if nrm[0] * out[0] + nrm[1] * out[1] + nrm[2] * out[2] >= 0.0 {
-                        quad(c, tuv, EDGE_TINT);
+                        quad(c, tuv, edge);
                     } else {
-                        quad([c[3], c[2], c[1], c[0]], tuv, EDGE_TINT);
+                        quad([c[3], c[2], c[1], c[0]], tuv, edge);
                     }
                 }
             }
@@ -1893,7 +1931,7 @@ fn hands(host: &dyn ClientHost) -> ([String; 2], [bool; 2], [bool; 2]) {
     // components glint (absent from the patch read above).
     for i in 0..2 {
         if let Some(st) = stacks[i].as_ref() {
-            enchanted[i] = has_foil(st) || foil_by_default(&ids[i]);
+            enchanted[i] = foil(st).unwrap_or_else(|| foil_by_default(&ids[i]));
         }
     }
     (ids, enchanted, charged)
@@ -2017,7 +2055,7 @@ fn trim_texture(slot: usize, pattern: u8) -> String {
 /// 0), drawn on its own with the others scaled to 0. `arms_only`: just the arms' parts (first
 /// person). Leather multiplies its dye in (Bedrock's `armor_leather` material under A&S's); the
 /// trim draw (`v.trim_path`) is drawn once per shade of the trim key, each shade's mask
-/// (tools/trim_masks.ps1) tinted with the trim material's palette colour, as Bedrock's
+/// (tools/bundle_pack.py) tinted with the trim material's palette colour, as Bedrock's
 /// `armorTrim` swaps the key for the palette. `seen` hears each drawn bone. Returns the quads
 /// drawn.
 pub(crate) fn draw_worn_piece(
@@ -2148,6 +2186,21 @@ fn tag_bit(tag: &str) -> u16 {
     }
 }
 
+/// Whether a block with tag bits `bits` has any (or `all`) of the Bedrock block tags `tags`.
+pub(crate) fn tags_match(bits: u16, tags: &[Value], all: bool) -> bool {
+    let mut tags = tags.iter().filter_map(|a| match a {
+        Value::Str(t) => Some(tag_bit(t)),
+        _ => None,
+    });
+    if all {
+        let mut any = false;
+        let every = tags.inspect(|_| any = true).all(|t| t != 0 && bits & t != 0);
+        any && every
+    } else {
+        tags.any(|t| bits & t != 0)
+    }
+}
+
 /// The Bedrock tags of the Java block `id` (by name; the client has no Bedrock tag table).
 fn block_bits(id: &str, solid: bool, wet: bool) -> u16 {
     let n = id.strip_prefix("minecraft:").unwrap_or(id);
@@ -2157,12 +2210,12 @@ fn block_bits(id: &str, solid: bool, wet: bool) -> u16 {
         b |= TAG_WATER;
     }
     if has(&["planks", "_log", "_wood", "_stem", "_hyphae", "bookshelf", "crafting_table", "barrel", "chest", "bamboo_block", "note_block", "jukebox", "lectern", "composter"])
-        && !n.contains("stone") && !n.starts_with("ender_chest")
+        && !n.contains("stone") && !n.starts_with("ender_chest") && !n.ends_with("melon_stem") && !n.ends_with("pumpkin_stem")
     {
         b |= TAG_WOOD;
     }
     if has(&["stone", "deepslate", "andesite", "diorite", "granite", "tuff", "brick", "basalt", "blackstone", "calcite", "obsidian", "netherrack", "_ore", "terracotta", "prismarine", "purpur", "quartz"])
-        && !n.contains("redstone_wire")
+        && !matches!(n, "redstone_wire" | "redstone_torch" | "redstone_wall_torch" | "redstone_lamp")
     {
         b |= TAG_STONE;
     }
@@ -2184,7 +2237,9 @@ fn block_bits(id: &str, solid: bool, wet: bool) -> u16 {
     if n == "scaffolding" {
         b |= TAG_ONE_WAY;
     }
-    if has(&["iron_", "gold_", "copper", "netherite_block", "anvil", "chain", "lantern", "cauldron", "hopper"]) {
+    if has(&["iron_", "gold_", "copper", "netherite_block", "anvil", "chain", "lantern", "cauldron", "hopper"])
+        && !matches!(n, "jack_o_lantern" | "sea_lantern")
+    {
         b |= TAG_METAL;
     }
     if solid {
@@ -2200,18 +2255,22 @@ static BLOCKS: Mutex<Option<([i32; 3], Vec<u16>)>> = Mutex::new(None);
 const BLOCKS_R: i32 = 2;
 const BLOCKS_UP: i32 = 3;
 
-/// A stack's `minecraft:dyed_color` (an int, or `{rgb: int}` in older saves).
 /// Whether a stack shows the enchantment glint (Java `ItemStack.hasFoil`): enchanted, or stored
 /// enchantments (a book), unless `enchantment_glint_override` says otherwise.
 pub(crate) fn has_foil(st: &mod_api::ItemStack) -> bool {
-    let Some(c) = st.components() else { return false };
-    let mut foil = false;
+    foil(st).unwrap_or(false)
+}
+
+/// The same, or None when the stack's own components say nothing about it.
+fn foil(st: &mod_api::ItemStack) -> Option<bool> {
+    let c = st.components()?;
+    let mut foil = None;
     for (k, v) in c.as_nbt().iter() {
         let k = String::from_utf16_lossy(&k.0);
         match k.as_str() {
-            "minecraft:enchantments" | "minecraft:stored_enchantments" => foil = true,
+            "minecraft:enchantments" | "minecraft:stored_enchantments" => foil = Some(true),
             "minecraft:enchantment_glint_override" => {
-                return !matches!(v, mod_api::Tag::Byte(0));
+                return Some(!matches!(v, mod_api::Tag::Byte(0)));
             }
             _ => {}
         }
@@ -2220,7 +2279,7 @@ pub(crate) fn has_foil(st: &mod_api::ItemStack) -> bool {
 }
 
 /// The trim patterns A&S ships (`textures/trims/<pattern>[_leggings]`, split into one mask per
-/// shade of the trim key by tools/trim_masks.ps1).
+/// shade of the trim key by tools/bundle_pack.py).
 const TRIM_PATTERNS: [&str; 18] = [
     "bolt", "coast", "dune", "eye", "flow", "host", "raiser", "rib", "sentry", "shaper", "silence", "snout", "spire", "tide", "vex", "ward", "wayfinder", "wild",
 ];
@@ -2306,6 +2365,7 @@ fn hand_potions(host: &dyn ClientHost) -> [Option<f64>; 2] {
     [Hand::Main, Hand::Off].map(|h| l.hand_item(host, h).as_ref().and_then(potion_aux))
 }
 
+/// A stack's `minecraft:dyed_color` (an int, or `{rgb: int}` in older saves).
 fn dyed_color(st: &mod_api::ItemStack) -> Option<i32> {
     let comps = st.components()?.as_nbt();
     let (_, tag) = comps.iter().find(|(k, _)| String::from_utf16_lossy(&k.0) == "minecraft:dyed_color")?;
@@ -2319,18 +2379,66 @@ fn dyed_color(st: &mod_api::ItemStack) -> Option<i32> {
     }
 }
 
-/// The biome at the player's feet and the Bedrock biome tags it carries, refreshed when the
-/// biome id changes (`q.entity_biome_has_any_identifier` / `_tags`).
-static BIOME: Mutex<(String, Vec<&'static str>)> = Mutex::new((String::new(), Vec::new()));
+/// A biome as A&S asks about it (`q.entity_biome_has_any_identifier` / `_tags`).
+pub(crate) struct Biome {
+    /// Its Java id, and Bedrock's name for it where the two differ.
+    ids: [String; 2],
+    tags: Vec<&'static str>,
+}
+
+impl Biome {
+    pub(crate) fn query(&self, name: &str, args: &[Value]) -> bool {
+        if name.ends_with("identifier") {
+            return args.iter().any(|a| matches!(a, Value::Str(s) if self.ids.iter().any(|id| **s == **id)));
+        }
+        let has = |a: &Value| matches!(a, Value::Str(s) if self.tags.iter().any(|t| **s == **t));
+        if name.ends_with("all_tags") { !args.is_empty() && args.iter().all(has) } else { args.iter().any(has) }
+    }
+}
+
+/// Bedrock's ids for the Java biomes it names differently (those A&S asks for).
+fn bedrock_biome(id: &str) -> &str {
+    match id {
+        "minecraft:snowy_plains" => "minecraft:ice_plains",
+        "minecraft:ice_spikes" => "minecraft:ice_plains_spikes",
+        "minecraft:snowy_taiga" => "minecraft:cold_taiga",
+        "minecraft:snowy_beach" => "minecraft:cold_beach",
+        _ => id,
+    }
+}
+
+/// The biome at the player's feet.
+static BIOME: Mutex<Option<Arc<Biome>>> = Mutex::new(None);
 
 fn update_biome(host: &dyn ClientHost, e: mod_api::EntityRef) {
-    let Some(p) = e.position(host) else { return };
-    let Some(level) = e.level(host).or_else(|| host.level(host.dimension())) else { return };
+    if let Some(b) = biome_at(host, e) {
+        *BIOME.lock().unwrap() = Some(b);
+    }
+}
+
+/// Whether rain falls on an entity (Java `Entity.isInRain`: at its feet or its head). Only the
+/// server can tell.
+pub(crate) fn rained_on(host: &dyn mod_api::Host, e: mod_api::EntityRef) -> bool {
+    let Some(level) = e.level(host) else { return false };
+    if level.is_raining(host) != Some(true) {
+        return false;
+    }
+    let Some(p) = e.position(host) else { return false };
+    let height = e.dimensions(host).map_or(1.8, |d| d[1] as f64);
+    [p[1], p[1] + height].iter().any(|y| level.is_raining_at(host, [p[0].floor() as i32, y.floor() as i32, p[2].floor() as i32]) == Some(true))
+}
+
+/// The biome at an entity's feet; each biome's tags are worked out once.
+pub(crate) fn biome_at(host: &dyn ClientHost, e: mod_api::EntityRef) -> Option<Arc<Biome>> {
+    static KNOWN: Mutex<Option<std::collections::HashMap<String, Arc<Biome>>>> = Mutex::new(None);
+    let p = e.position(host)?;
+    let level = e.level(host).or_else(|| host.level(host.dimension()))?;
     let pos = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
-    let Some(id) = level.client_biome(host, pos) else { return };
-    let mut b = BIOME.lock().unwrap();
-    if b.0 == id {
-        return;
+    let id = level.client_biome(host, pos)?;
+    let mut known = KNOWN.lock().unwrap();
+    let known = known.get_or_insert_with(Default::default);
+    if let Some(b) = known.get(&id) {
+        return Some(b.clone());
     }
     // Bedrock tag -> the Java biome tag that means it (else matched against the id's name).
     const TAGS: &[(&str, &str)] = &[
@@ -2385,7 +2493,23 @@ fn update_biome(host: &dyn ClientHost, e: mod_api::EntityRef) {
         }
     }
     debug(&format!("biome {id}: tags {tags:?}"));
-    *b = (id, tags);
+    let b = Arc::new(Biome { ids: [bedrock_biome(&id).to_string(), id.clone()], tags });
+    known.insert(id, b.clone());
+    Some(b)
+}
+
+/// The tag bits of the block at `pos`, read from the world (0 for air or an unloaded block).
+pub(crate) fn read_block_bits(host: &dyn ClientHost, level: mod_api::LevelRef, pos: [i32; 3]) -> u16 {
+    let id = level.block(host, pos).map(|k| k.id(host)).unwrap_or_default();
+    if id.is_empty() || id.ends_with(":air") || id.ends_with("cave_air") || id.ends_with("void_air") {
+        return 0;
+    }
+    let solid = level
+        .block_state(host, pos)
+        .and_then(|st| level.block_shape(host, st, pos, mod_api::BlockShapeKind::Collision))
+        .is_some_and(|v| !v.is_empty());
+    let wet = level.fluid_state(host, pos).is_some_and(|f| !f.is_empty() && !id.ends_with("lava"));
+    block_bits(&id, solid, wet)
 }
 
 fn snapshot_blocks(host: &dyn ClientHost, e: mod_api::EntityRef, p: [f64; 3]) {
@@ -2411,18 +2535,7 @@ fn snapshot_blocks(host: &dyn ClientHost, e: mod_api::EntityRef, p: [f64; 3]) {
         for dz in -BLOCKS_R..=BLOCKS_R {
             for dx in -BLOCKS_R..=BLOCKS_R {
                 let pos = [c[0] + dx, c[1] + dy, c[2] + dz];
-                let id = level.block(host, pos).map(|k| k.id(host)).unwrap_or_default();
-                let b = if id.is_empty() || id.ends_with(":air") || id.ends_with("cave_air") || id.ends_with("void_air") {
-                    0
-                } else {
-                    let solid = level
-                        .block_state(host, pos)
-                        .and_then(|st| level.block_shape(host, st, pos, mod_api::BlockShapeKind::Collision))
-                        .is_some_and(|v| !v.is_empty());
-                    let wet = level.fluid_state(host, pos).is_some_and(|f| !f.is_empty() && !id.ends_with("lava"));
-                    block_bits(&id, solid, wet)
-                };
-                bits.push(b);
+                bits.push(read_block_bits(host, level, pos));
             }
         }
     }
@@ -2441,6 +2554,16 @@ fn blocks_at(pos: [i32; 3]) -> Option<u16> {
     bits.get((((dy + BLOCKS_UP) * w + (dz + BLOCKS_R)) * w + (dx + BLOCKS_R)) as usize).copied()
 }
 
+/// Whether a block lies right under the entity's feet: `on_ground` on another server, where
+/// nothing answers it.
+fn stands_on_block(host: &dyn ClientHost, e: mod_api::EntityRef) -> Option<bool> {
+    let [x, y, z] = e.position(host)?;
+    let level = e.level(host).or_else(|| host.level(host.dimension()))?;
+    let r = 0.299;
+    let boxes = level.collision_boxes(host, [x - r, y - 0.06, z - r, x + r, y + 0.01, z + r])?;
+    Some(boxes.iter().any(|b| b[4] <= y + 0.01))
+}
+
 /// The local player's movement and state as A&S's queries see it, with the walk speed and
 /// distance tracked across frames in `loaded`.
 /// `held`: the local player's hand item ids, as `hands` gives them.
@@ -2450,7 +2573,9 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
     let mut mv = Moves { on_ground: true, health: 20.0, max_health: 20.0, armor_ids: [-2.0; 4], ..Moves::default() };
     if let (Some(me), Some(l)) = (me, living) {
         let e = me.entity();
-        mv.on_ground = e.on_ground(host).unwrap_or(true);
+        // Several of these calls answer only on the server, so its last tick fills in.
+        let facts = mobs::local_facts(e.id(), me.uuid()).unwrap_or_default();
+        mv.on_ground = e.on_ground(host).or(facts.on_ground).or_else(|| stands_on_block(host, e)).unwrap_or(true);
         mv.in_water = e.is_in_water(host).unwrap_or(false);
         mv.in_lava = e.is_in_lava(host).unwrap_or(false);
         mv.wet = mv.in_water
@@ -2471,7 +2596,7 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
             }
         }
         mv.sleeping = l.is_sleeping(host).unwrap_or(false);
-        mv.bed_yaw = if mv.sleeping { l.bed_orientation(host) } else { None }.and_then(|d| match d {
+        mv.bed_yaw = if mv.sleeping { l.bed_orientation(host).or(facts.bed) } else { None }.and_then(|d| match d {
             mod_api::Direction::South => Some(0.0),
             mod_api::Direction::West => Some(90.0),
             mod_api::Direction::North => Some(180.0),
@@ -2506,12 +2631,17 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
         mv.sneaking = e.is_crouching(host).unwrap_or(false);
         mv.sprinting = e.is_sprinting(host).unwrap_or(false);
         mv.blocking = l.is_blocking(host).unwrap_or(false);
-        mv.spectator = e.spectator(host).unwrap_or(false);
+        mv.spectator = e.spectator(host).unwrap_or(facts.spectator);
         mv.health = l.health(host).unwrap_or(20.0) as f64;
         {
-            // (last health, direction, time of the last hit)
-            static HURT: Mutex<(f64, f64, f64)> = Mutex::new((-1.0, 0.0, -10.0));
+            // (last health, direction, time of the last hit, time last read)
+            static HURT: Mutex<(f64, f64, f64, f64)> = Mutex::new((-1.0, 0.0, -10.0, -10.0));
             let mut h = HURT.lock().unwrap();
+            // After a gap (another world was loaded) lower health is not a hit.
+            if t - h.3 > 1.0 {
+                h.0 = -1.0;
+            }
+            h.3 = t;
             if h.0 >= 0.0 && mv.health < h.0 - 1e-3 && mv.health > 0.0 {
                 h.1 = if h.1 < 0.0 { 1.0 } else { -1.0 };
                 h.2 = t;
@@ -2524,9 +2654,9 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
         mv.on_fire = e.is_on_fire(host).unwrap_or(false);
         mv.camera = host.camera().map(|c| c.position);
         mv.has_cape = host.player_skin(e).is_some_and(|s| s.cape.is_some());
-        mv.shaking = e.ticks_frozen(host).is_some_and(|t| t >= 140);
+        mv.shaking = e.ticks_frozen(host).unwrap_or(facts.ticks_frozen) >= 140;
         mv.scale = l.attribute_value(host, "minecraft:scale").unwrap_or(1.0);
-        mv.invulnerable = e.damage_cooldown_time(host).unwrap_or(0) as f64;
+        mv.invulnerable = e.damage_cooldown_time(host).unwrap_or(facts.damage_cooldown) as f64;
         {
             // Death ticks count from the frame health first reads 0.
             static DIED: Mutex<Option<f64>> = Mutex::new(None);
@@ -2537,20 +2667,27 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
         }
         if let Some(main) = l.equipment(host, mod_api::EquipmentSlot::MainHand) {
             let group = item_id(&main);
-            let left = me.item_cooldowns(host).unwrap_or_default().into_iter().find(|c| c.group == group);
-            if let Some(c) = left {
-                let pct = me.item_cooldown_percent(host, &group).unwrap_or(0.0) as f64;
-                let secs = c.ticks_left as f64 / 20.0;
+            let left = match me.item_cooldowns(host) {
+                Some(c) => c.into_iter().find(|c| c.group == group).map(|c| (c.ticks_left, me.item_cooldown_percent(host, &group).unwrap_or(0.0))),
+                None => facts.cooldowns.iter().find(|c| c.0 == group).map(|c| (c.1, c.2)),
+            };
+            if let Some((ticks, pct)) = left {
+                let pct = pct as f64;
+                let secs = ticks as f64 / 20.0;
                 mv.cooldown = [secs, if pct > 0.0 { secs / pct } else { secs }];
             }
         }
         update_biome(host, e);
+        mv.in_rain = facts.in_rain;
         if let Some(p) = e.position(host) {
             snapshot_blocks(host, e, [p[0], p[1], p[2]]);
         }
         mv.crawling = mv.swimming && !mv.in_water;
         mv.jumping = l.is_jumping(host).unwrap_or(false);
-        mv.invisible = e.is_invisible(host).unwrap_or(false);
+        // `is_invisible` answers only on the server; the client has its own player's effects.
+        mv.invisible = e.is_invisible(host).unwrap_or_else(|| {
+            mod_api::LivingRef::new(e).effects(host).unwrap_or_default().iter().any(|f| f.id.id(host).to_string() == "minecraft:invisibility")
+        });
         mv.under_water = e.is_under_water(host).unwrap_or(false);
         use mod_api::EquipmentSlot as Slot;
         for (i, s) in [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet].into_iter().enumerate() {
@@ -2851,6 +2988,10 @@ fn run_view(
         // A held armour piece is the player's own draw (controller ryfpdk): it takes the main
         // hand's glint.
         let glint = enchanted[0] && is_held_armor_draw(dr);
+        // An invisible player's own arms are not drawn, what they hold is (Java).
+        if game.first_person && game.mv.invisible && !is_held_armor_draw(dr) {
+            continue;
+        }
         let (n, refused, spr) = draw_model(&mut *d, loaded, &geo, &pose, dr, &|p| base.point(p), glint);
         note(&dr.controller, &dr.geometry);
         if want {
@@ -3146,7 +3287,13 @@ fn sprite_def(loaded: &Loaded, id: &str) -> Option<Arc<crate::pack::EntityDef>> 
 
 /// Moves the queries a view's runners asked without an answer into `into`, with their counts.
 fn drain_unknown(view: &mut View, into: &mut std::collections::BTreeMap<String, u64>) {
-    let runners = view.player.iter_mut().chain(view.items.iter_mut().flatten().map(|(_, r)| r));
+    let runners = view
+        .player
+        .iter_mut()
+        .chain(view.items.iter_mut().flatten().map(|(_, r)| r))
+        .chain(view.armor.iter_mut().flatten().map(|(_, r)| r))
+        .chain(view.elytra.iter_mut())
+        .chain(view.mirror.iter_mut());
     for r in runners {
         for (k, n) in std::mem::take(&mut r.unknown_queries) {
             *into.entry(k).or_default() += n;
@@ -3411,14 +3558,24 @@ impl Hooks for Mod {
         let mut guard = LOADED.lock().unwrap();
         let Some(loaded) = guard.as_mut() else { return Flow::Continue };
         let now = Instant::now();
-        if host.camera_type().is_first_person() {
-            debug(&format!("third-person draw of the local player in first person, frame {}", loaded.frames));
+        {
+            // Once each time it starts, not every frame (it was 9 in 10 lines of the log).
+            static IN_FIRST: AtomicBool = AtomicBool::new(false);
+            let first = host.camera_type().is_first_person();
+            if IN_FIRST.swap(first, Ordering::Relaxed) != first && first {
+                debug(&format!("third-person draw of the local player in first person, from frame {}", loaded.frames));
+            }
         }
         let dt = now.duration_since(loaded.tp.last).as_secs_f64().min(0.25);
         loaded.tp.last = now;
         let t = now.duration_since(loaded.start).as_secs_f64();
         let (ids, enchanted, charged) = hands(host);
         let mv = read_moves(host, loaded, t, dt, &ids);
+        // Java hides an invisible player's body but keeps the armour and held items (and shows the
+        // body faintly to a spectator): vanilla's own draw does all of it.
+        if mv.invisible {
+            return Flow::Continue;
+        }
         let mob = event.player;
         let head = [mob.pitch as f64, mob.head_yaw as f64];
         let mut game = GameState::new(t, &ids, mv, [1.0, 1.0], false, head, &loaded.pack);
@@ -3430,7 +3587,7 @@ impl Hooks for Mod {
         game.partial = mob.partial as f64;
         game.ticks = (mob.age - mob.partial).round() as f64;
         game.walk_pos = Some(mob.walk_position as f64);
-        let swing = loaded.swing_start.map(|s| (t - s) / SWING_SECS).filter(|p| *p < 1.0).unwrap_or(0.0);
+        let swing = loaded.swing_start.map(|s| (t - s) / swing_secs(host)).filter(|p| *p < 1.0).unwrap_or(0.0);
         // The draw context stands at the feet, turned with the body: +z ahead, +x the
         // player's left, in blocks. A&S's model (pixels, at Java's player scale) faces its own
         // -z with the right arm at +x (seen in game: unturned it showed its face to the camera
@@ -3481,10 +3638,11 @@ impl Hooks for Mod {
             }
         }
         if event.swing_hand && !event.cancelled {
+            let secs = swing_secs(host);
             if let Some(l) = LOADED.lock().unwrap().as_mut() {
                 let t = l.start.elapsed().as_secs_f64();
                 // Java restarts a swing only past its first half.
-                if l.swing_start.map(|s| t - s >= SWING_SECS * 0.5).unwrap_or(true) {
+                if l.swing_start.map(|s| t - s >= secs * 0.5).unwrap_or(true) {
                     l.swing_start = Some(t);
                 }
             }

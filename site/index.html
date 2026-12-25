@@ -789,10 +789,23 @@ for (const id of ["build", "install", "about"]) spy.observe($(id));
 (async () => {
   if (isPhone()) { show("s-nodesk"); return; }
   if (navigator.deviceMemory && navigator.deviceMemory < 4) $("memwarn").hidden = false;
-  [rules, versions] = await Promise.all([
-    fetch("pack_rules.json", { cache: "no-cache" }).then((r) => r.json()),
-    fetch("versions.json", { cache: "no-cache" }).then((r) => r.json()),
-  ]);
+  const load = async (name) => {
+    const r = await fetch(name, { cache: "no-cache" });
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+    return r.json();
+  };
+  try {
+    [rules, versions] = await Promise.all([load("pack_rules.json"), load("versions.json")]);
+  } catch (e) {
+    console.error(e);
+    $("slot").hidden = true;
+    const p = document.createElement("p");
+    p.className = "fine";
+    p.setAttribute("role", "alert");
+    p.textContent = "The build page didn't load completely. Check your connection and reload the page.";
+    $("s-drop").prepend(p);
+    return;
+  }
   fillVersions();
 })();
 </script>

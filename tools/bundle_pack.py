@@ -18,6 +18,7 @@ The mod is private: the pack is the user's own copy and nothing here is publishe
 
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -29,6 +30,46 @@ BUNDLE_LIMIT = 12 * 1024 * 1024  # each content file must stay under 16 MiB
 # Larger textures are cut into 256 px tiles `<name>__t<x>_<y>` at full resolution: A&S item
 # models sample single texels of big atlases, so scaling down would pick the wrong pixels.
 MAX_SIDE = 256
+# The greys of Bedrock's armour-trim key, which each trim material's palette recolours.
+TRIM_KEY = (0xE0, 0xC0, 0xA0, 0x80, 0x60, 0x40, 0x20, 0x00)
+
+
+def save_tiles(im, path):
+    """Saves `im` as `<path>.png`, or as `<path>__t<x>_<y>.png` tiles when it is over MAX_SIDE."""
+    w, h = im.size
+    if max(w, h) <= MAX_SIDE:
+        im.save(path + ".png", optimize=True)
+        return
+    for ty in range(0, h, MAX_SIDE):
+        for tx in range(0, w, MAX_SIDE):
+            im.crop((tx, ty, min(tx + MAX_SIDE, w), min(ty + MAX_SIDE, h))).save(
+                f"{path}__t{tx // MAX_SIDE}_{ty // MAX_SIDE}.png", optimize=True)
+
+
+def trim_shades(im):
+    """(shade index, white mask) for each shade of the trim key a trim pattern uses, so the mod
+    can tint each with its palette colour."""
+    from PIL import Image, ImageChops
+    r, g, b, a = im.split()
+    grey = ImageChops.lighter(ImageChops.difference(r, g), ImageChops.difference(r, b)).point(lambda v: 0 if v else 255)
+    grey = ImageChops.darker(grey, a.point(lambda v: 255 if v == 255 else 0))
+    for k, shade in enumerate(TRIM_KEY):
+        m = ImageChops.darker(grey, r.point(lambda v: 255 if v == shade else 0))
+        if m.getbbox():
+            yield k, Image.merge("RGBA", (m, m, m, m))
+
+
+def solid_bits(im):
+    """The texels the mod's cut-out draw keeps (alpha 128 up), one bit each, row by row, 4 to a
+    hex digit with the first in its high bit, rows padded to whole digits. None if all are."""
+    a = im.getchannel("A")
+    if a.getextrema()[0] >= 128:
+        return None
+    from PIL import Image
+    w, h = im.size
+    raw = a.point(lambda v: 255 if v >= 128 else 0).convert("1", dither=Image.Dither.NONE).tobytes()
+    row = (w + 7) // 8
+    return "".join(raw[y * row:(y + 1) * row].hex()[:(w + 3) // 4] for y in range(h))
 NS = "actions_and_stuff"
 
 
@@ -305,6 +346,14 @@ def main():
         if rel.startswith("attachables/") and isinstance(desc.get("identifier"), str):
             attachable_ids.add(desc["identifier"])
 
+    # Textures client entities name: their see-through texels go to mob_masks.json, so a flash
+    # over a skeleton's ribs does not tint the gaps. The mod draws no flashes without that file.
+    entity_tex = set()
+    for rel, d in records:
+        if rel.startswith("entity/"):
+            entity_tex.update(t.lower() for t in re.findall(r'"(textures/[^"]+)"', json.dumps(d, ensure_ascii=False)))
+    mob_masks = {}
+
     sizes = {}
     tex_roots = [original] + ([os.path.join(original, "subpacks", subpack)] if subpack else [])
     for root in tex_roots:
@@ -421,6 +470,26 @@ def main():
                         opaque.putalpha(255)
                         if flag == 1:
                             im = opaque
+                        key = "textures/" + rel
+                        if key in ealpha_tex and max(im.size) <= MAX_SIDE and any(im.getchannel("A").histogram()[1:128]):
+                            # Emissive-alpha parts draw any alpha above 0 solid; this texture kept
+                            # its faint texels for another use (a potion's liquid), so those parts
+                            # get their own solid copy, `__e`. Not the big atlases: their
+                            # faint texels are soft halos, which must not turn solid.
+                            e = orig.copy()
+                            e.putalpha(orig.getchannel("A").point(lambda v: 255 if v else 0))
+                            e.save(os.path.join(tex_out, rel + "__e.png"), optimize=True)
+                            sizes[key + "__e"] = size + [0]
+                        if rel.startswith("trims/") and "/" not in rel[len("trims/"):]:
+                            for k, m in trim_shades(orig):
+                                save_tiles(m, os.path.join(tex_out, f"{rel}__k{k}"))
+                                sizes[f"{key}__k{k}"] = size + [0]
+                        if key in entity_tex:
+                            bits = solid_bits(im)
+                            if bits is None:
+                                mob_masks.pop(key, None)
+                            else:
+                                mob_masks[key] = size + [bits]
                         if max(im.size) > MAX_SIDE:
                             for ty in range(0, im.size[1], MAX_SIDE):
                                 for tx in range(0, im.size[0], MAX_SIDE):
@@ -438,6 +507,10 @@ def main():
                     errors.append(f"{src}: {e}")
     with open(os.path.join(ans, "textures.json"), "w", encoding="utf-8") as f:
         json.dump(sizes, f, separators=(",", ":"), sort_keys=True)
+    with open(os.path.join(ans, "mob_masks.json"), "w", encoding="utf-8") as f:
+        json.dump(mob_masks, f, separators=(",", ":"), sort_keys=True)
+    print(f"{len(mob_masks)} mob masks, {sum('__k' in k for k in sizes)} trim shades, "
+          f"{sum(k.endswith('__e') for k in sizes)} emissive copies")
 
     # Pixel masks for the item sprites A&S draws as `texture_meshes`, so the mod can give them
     # Java's 1-pixel thickness (side faces where a solid pixel borders an empty one). Vanilla

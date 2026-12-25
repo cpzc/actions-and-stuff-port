@@ -298,10 +298,16 @@ impl Frame<'_> {
             if let Some(d) = &anim.start_delay {
                 st.delay_left = self.comp(d, outer);
             }
-            self.timeline(anim, 0.0, 0.0, true);
+            if st.delay_left <= 0.0 {
+                self.timeline(anim, 0.0, 0.0, true);
+            }
         }
         if st.delay_left > 0.0 {
             st.delay_left -= self.dt;
+            // The start's events wait for the delay, as the animation does.
+            if st.delay_left <= 0.0 {
+                self.timeline(anim, 0.0, 0.0, true);
+            }
             return;
         }
         if st.finished && anim.loop_mode == LoopMode::Once {
@@ -866,5 +872,40 @@ impl Runner {
             self.trs_mats.clear();
         }
         pose
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct H;
+    impl Host for H {
+        fn query(&mut self, _: &str, _: &[Value]) -> Option<Value> {
+            None
+        }
+        fn random(&mut self) -> f64 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn start_events_wait_for_the_start_delay() {
+        let mut pack = Pack::default();
+        pack.add_bundle_json(
+            r#"{"files":[["animations/a.json",{"animations":{"animation.a":{"loop":true,"animation_length":1,"start_delay":"0.5",
+                "timeline":{"0.0":"v.hit = v.hit + 1;"},"bones":{"b":{"rotation":[1,0,0]}}}}}],
+               ["entity/e.json",{"minecraft:client_entity":{"description":{"identifier":"t:e","animations":{"a":"animation.a"},
+                "scripts":{"initialize":["v.hit = 0;"],"animate":["a"]}}}}]]}"#,
+        );
+        let mut r = Runner::for_entity(Arc::new(pack), "t:e").unwrap();
+        for _ in 0..4 {
+            r.frame(&mut H, 0.1);
+        }
+        assert_eq!(r.var("hit").num(), 0.0);
+        for _ in 0..4 {
+            r.frame(&mut H, 0.1);
+        }
+        assert_eq!(r.var("hit").num(), 1.0);
     }
 }

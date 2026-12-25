@@ -49,19 +49,19 @@ const POSES: [&str; 20] = [
 /// Mob ids drawn lately (the server reads their data) and what it read, by entity id.
 static WANTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// Each drawn entity's worn stacks (head, chest, legs, feet) as the integrated server holds
+/// Each drawn entity's worn and held stacks (head, chest, legs, feet, main hand, off hand) as the integrated server holds
 /// them. The client keeps no copy of another entity's equipment components (a trim, a dye),
 /// and none at all of another player's, so the draw takes them from here when it can.
-static WORN: Mutex<Option<HashMap<u32, [Option<mod_api::ItemStack>; 4]>>> = Mutex::new(None);
-/// Entity `id`'s worn stacks as the server last read them.
-pub(crate) fn worn(id: u32) -> Option<[Option<mod_api::ItemStack>; 4]> {
+static WORN: Mutex<Option<HashMap<u32, [Option<mod_api::ItemStack>; 6]>>> = Mutex::new(None);
+/// Entity `id`'s worn and held stacks as the server last read them.
+fn worn(id: u32) -> Option<[Option<mod_api::ItemStack>; 6]> {
     WORN.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&id).cloned())
 }
 
-fn read_worn(host: &dyn mod_api::Host, e: mod_api::EntityRef) -> [Option<mod_api::ItemStack>; 4] {
+fn read_worn(host: &dyn mod_api::Host, e: mod_api::EntityRef) -> [Option<mod_api::ItemStack>; 6] {
     use mod_api::EquipmentSlot as Slot;
     let l = mod_api::LivingRef::new(e);
-    [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet].map(|s| l.equipment(host, s))
+    [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet, Slot::MainHand, Slot::OffHand].map(|s| l.equipment(host, s))
 }
 static SYNCED: Mutex<Option<HashMap<u32, std::sync::Arc<Synced>>>> = Mutex::new(None);
 
@@ -81,6 +81,10 @@ struct MobView {
     skipped_dt: f64,
     /// A creeper's swell, run on smoothly between the server's reads (every half second).
     swell: f64,
+    /// The block it was last seen in and that block's biome.
+    biome: Option<([i32; 3], Option<std::sync::Arc<crate::Biome>>)>,
+    /// Its body yaw at the last animation update, and its smoothed turn (degrees a second).
+    yaw: (f64, f64),
     /// Its last two tick positions, to place what is drawn in the world between them.
     p_prev: [f64; 3],
     p_cur: [f64; 3],
@@ -96,6 +100,8 @@ struct Mobs {
     calls: u64,
     start: Instant,
     server_seen: bool,
+    /// When unseen mobs were last dropped (`now` seconds).
+    swept: f64,
 }
 
 static MOBS: Mutex<Option<Mobs>> = Mutex::new(None);
@@ -127,8 +133,23 @@ fn mobs_on(host: &dyn ClientHost) -> bool {
     on
 }
 
+/// Tag bits of the blocks mobs asked about, by position, emptied every 0.1 s: A&S asks for the
+/// same few blocks several times a frame, and a herd shares them.
+static BLOCKS: Mutex<Option<(Instant, mod_api::LevelRef, HashMap<[i32; 3], u16>)>> = Mutex::new(None);
+
+fn block_bits_at(host: &dyn ClientHost, level: mod_api::LevelRef, pos: [i32; 3]) -> u16 {
+    let mut g = BLOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    if !g.as_ref().is_some_and(|(t, l, _)| *l == level && t.elapsed().as_secs_f64() < 0.1) {
+        *g = Some((Instant::now(), level, HashMap::new()));
+    }
+    let Some((_, _, map)) = g.as_mut() else { return 0 };
+    *map.entry(pos).or_insert_with(|| crate::read_block_bits(host, level, pos))
+}
+
 /// One mob's frame, as its Molang asks it.
 struct MobHost<'a> {
+    host: &'a dyn ClientHost,
+    level: Option<mod_api::LevelRef>,
     kind: &'a str,
     r: &'a mod_api::MobRender<'a>,
     t: f64,
@@ -146,8 +167,14 @@ struct MobHost<'a> {
     riders: Vec<String>,
     leashed: bool,
     camera: Option<[f64; 3]>,
+    /// Bedrock's `q.time_of_day`: 0 midnight, 0.5 noon, as the player's.
     time_of_day: f64,
     moon_phase: f64,
+    /// The biome it stands in and its Bedrock tags.
+    biome: Option<std::sync::Arc<crate::Biome>>,
+    in_rain: bool,
+    /// The body's turn, degrees a second.
+    yaw_speed: f64,
     synced: Option<std::sync::Arc<Synced>>,
     /// The mob's geometries' default bone pivots (model px), for `q.bone_origin`.
     pivots: HashMap<String, [f64; 3]>,
@@ -199,7 +226,8 @@ impl molang::Host for MobHost<'_> {
             "health" => self.synced("health").cloned().unwrap_or(Value::Num(if r.death_time > 0 { 0.0 } else { 20.0 })),
             "max_health" => self.synced("max_health").cloned().unwrap_or(Value::Num(20.0)),
             "is_on_ground" => Value::bool(r.on_ground),
-            "is_in_water" | "is_in_water_or_rain" => Value::bool(self.in_water),
+            "is_in_water" => Value::bool(self.in_water),
+            "is_in_water_or_rain" => Value::bool(self.in_water || self.in_rain),
             "is_in_contact_with_water" => Value::bool(self.in_water),
             "is_in_lava" => Value::bool(self.in_lava),
             "head_is_in_water" | "is_underwater" => Value::bool(self.under_water),
@@ -229,7 +257,7 @@ impl molang::Host for MobHost<'_> {
             "modified_distance_moved" | "walk_distance" => Value::Num(r.walk_position as f64),
             "ground_speed" => Value::Num(ground),
             "vertical_speed" => Value::Num(self.vel[1] * 20.0),
-            "yaw_speed" => Value::Num(0.0),
+            "yaw_speed" => Value::Num(self.yaw_speed),
             "head_x_rotation" | "target_x_rotation" => Value::Num(r.pitch as f64),
             "head_y_rotation" | "target_y_rotation" => Value::Num(r.head_yaw as f64),
             "body_y_rotation" => Value::Num(r.body_yaw as f64),
@@ -289,9 +317,18 @@ impl molang::Host for MobHost<'_> {
                 Value::bool(!v.is_empty() && args.iter().any(|a| matches!(a, Value::Str(s) if **s == *v || **s == *bedrock)))
             }
             "has_any_leashed_entity_of_type" | "get_animation_frame" => Value::Num(0.0),
-            "entity_biome_has_any_identifier" | "entity_biome_has_any_tags" | "entity_biome_has_all_tags" => Value::Num(0.0),
-            // Block checks round a mob are not read yet: none match.
-            "relative_block_has_any_tag" | "relative_block_has_all_tags" | "block_has_any_tag" | "block_has_all_tags" => Value::Num(0.0),
+            "entity_biome_has_any_identifier" | "entity_biome_has_any_tags" | "entity_biome_has_all_tags" => {
+                Value::bool(self.biome.as_ref().is_some_and(|b| b.query(name, args)))
+            }
+            // Bedrock's block tag checks: an offset from the mob's feet (`relative_`) or a
+            // world position.
+            "relative_block_has_any_tag" | "relative_block_has_all_tags" | "block_has_any_tag" | "block_has_all_tags" => {
+                let Some(level) = self.level else { return Some(Value::Num(0.0)) };
+                let base = if name.starts_with("relative_") { self.pos } else { [0.0; 3] };
+                let pos = [0, 1, 2].map(|i| (base[i] + arg(i)).floor() as i32);
+                let bits = block_bits_at(self.host, level, pos);
+                Value::bool(crate::tags_match(bits, &args[args.len().min(3)..], name.ends_with("all_tags")))
+            }
             "in_range" => Value::bool(arg(0) >= arg(1) && arg(0) <= arg(2)),
             "model_scale" => Value::Num(1.0),
             // Held items and armour, from the server's NBT.
@@ -405,7 +442,7 @@ const DYES: [u32; 16] = [
     0x5E7C16, 0xB02E26, 0x1D1D21,
 ];
 
-fn mul_rgb(a: u32, b: u32) -> u32 {
+pub(crate) fn mul_rgb(a: u32, b: u32) -> u32 {
     let ch = |s: u32| ((a >> s & 0xFF) * (b >> s & 0xFF) / 255) << s;
     ch(16) | ch(8) | ch(0)
 }
@@ -457,20 +494,7 @@ fn draw_mob(
         draw.materials.iter().rev().find(|(pat, _)| render::matches(pat, bone)).map(|(_, m)| m.as_str()).unwrap_or("entity_alphatest")
     };
     let geo_size = [geo.texture_width, geo.texture_height];
-    // `uv_anim`: uv * scale + offset (whole textures), wrapped back into the texture.
-    let uv_anim = draw.uv_anim.filter(|a| *a != [0.0, 0.0, 1.0, 1.0]);
-    let anim_uv = move |uv: [f32; 4]| -> [f32; 4] {
-        let Some([ou, ov, su, sv]) = uv_anim else { return uv };
-        let mut u = [uv[0] * su + ou * geo_size[0], uv[1] * sv + ov * geo_size[1], uv[2] * su + ou * geo_size[0], uv[3] * sv + ov * geo_size[1]];
-        for (i, size) in [(0, geo_size[0]), (1, geo_size[1])] {
-            if size > 0.0 {
-                let shift = (u[i].min(u[i + 2]) / size).floor() * size;
-                u[i] -= shift;
-                u[i + 2] -= shift;
-            }
-        }
-        u
-    };
+    let anim_uv = crate::uv_anim(draw, geo_size);
     let (mut n, mut refused) = (0, 0);
     // Per bone, once per draw (not per face): skipped, opaque, and dyed.
     let info: Vec<(bool, bool, bool, bool)> = geo.bones.iter().map(|b| {
@@ -583,6 +607,7 @@ fn draw_held(
     pose: &crate::pose::Pose,
     base: &geo::Mat4,
     id: &str,
+    stack: Option<&mod_api::ItemStack>,
     left: bool,
 ) -> Option<bool> {
     let names: &[&str] = if left { &["leftarm", "left_arm", "leftitem"] } else { &["rightarm", "right_arm", "rightitem"] };
@@ -642,9 +667,14 @@ fn draw_held(
     } else {
         axis = [0.0, 1.0, 0.0];
     }
-    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    let key = host.item_key(&mod_api::Identifier::from_parts(ns, path).ok()?)?;
-    let stack = mod_api::ItemStack::of(key);
+    // The server's own stack has the components (enchantments, a potion, a banner's patterns).
+    let stack = match stack {
+        Some(st) => st.clone(),
+        None => {
+            let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+            mod_api::ItemStack::of(host.item_key(&mod_api::Identifier::from_parts(ns, path).ok()?)?)
+        }
+    };
     let ctx = if left { mod_api::ItemDisplayContext::ThirdPersonLeftHand } else { mod_api::ItemDisplayContext::ThirdPersonRightHand };
     d.push();
     d.translate([m[3][0], m[3][1], m[3][2]]);
@@ -674,10 +704,16 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         return Flow::Continue;
     }
     let mut mobs_guard = MOBS.lock().unwrap();
-    let mobs = mobs_guard.get_or_insert_with(|| Mobs { views: HashMap::new(), unknown: BTreeMap::new(), calls: 0, start: Instant::now(), server_seen: false });
+    let mobs = mobs_guard.get_or_insert_with(|| Mobs { views: HashMap::new(), unknown: BTreeMap::new(), calls: 0, start: Instant::now(), server_seen: false, swept: 0.0 });
     mobs.calls += 1;
     let now = mobs.start.elapsed().as_secs_f64();
     let calls = mobs.calls;
+    // Once a second: forget mobs not drawn for 5 s, and the server stops reading them.
+    if now - mobs.swept > 1.0 {
+        mobs.swept = now;
+        mobs.views.retain(|_, v| now - v.seen < 5.0);
+        *WANTED.lock().unwrap() = mobs.views.keys().copied().collect();
+    }
 
     // The client entity's state.
     let ent = host.entity(e.id);
@@ -698,6 +734,8 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
     // read below when it updates, not on the draws the level of detail skips. What every draw
     // shows (flames, shadow, name, leash) is read here.
     let mut mh = MobHost {
+        host,
+        level: ent.and_then(|x| x.level(host)).or_else(|| host.level(host.dimension())),
         kind: e.kind,
         r: e,
         t: now,
@@ -715,8 +753,11 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         riders: Vec::new(),
         leashed: ent.and_then(|x| x.leash_holder(host)).is_some_and(|h| !matches!(h, mod_api::LeashHolder::Unleashed)) || sv("sv_leashed"),
         camera: cam.as_ref().map(|c| [c.position[0], c.position[1], c.position[2]]),
-        time_of_day: time.map(|c| ((c.day_time as f64 / 24000.0) + 0.75).fract()).unwrap_or(0.25),
+        time_of_day: time.map(|c| (c.day_time + 6000).rem_euclid(24000) as f64 / 24000.0).unwrap_or(0.5),
         moon_phase: time.map(|c| ((c.day_time / 24000) % 8) as f64).unwrap_or(0.0),
+        biome: None,
+        in_rain: false,
+        yaw_speed: 0.0,
         synced,
         pivots: HashMap::new(),
         swell: None,
@@ -735,13 +776,29 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                     }
                 }
             }
-            mobs.views.insert(e.id, MobView { kind: e.kind.to_string(), runner, last: Instant::now(), seen: now, pivots, cache: None, riders: Default::default(), skipped: 0, skipped_dt: 0.0, swell: 0.0, p_prev: [f64::NAN; 3], p_cur: [f64::NAN; 3], armor: Default::default(), ground: None });
+            mobs.views.insert(e.id, MobView { kind: e.kind.to_string(), runner, last: Instant::now(), seen: now, pivots, cache: None, riders: Default::default(), skipped: 0, skipped_dt: 0.0, swell: 0.0, biome: None, yaw: (f64::NAN, 0.0), p_prev: [f64::NAN; 3], p_cur: [f64::NAN; 3], armor: Default::default(), ground: None });
+            // The server reads a new mob on its next tick, not after the next sweep.
+            {
+                let mut w = WANTED.lock().unwrap();
+                if !w.contains(&e.id) {
+                    w.push(e.id);
+                }
+            }
             mobs.views.get_mut(&e.id).unwrap()
         }
     };
-    let dt = view.last.elapsed().as_secs_f64().clamp(1.0 / 240.0, 0.1);
+    let dt = view.last.elapsed().as_secs_f64().min(0.1);
     view.last = Instant::now();
     view.seen = now;
+    // Java hides an invisible mob's body but keeps its armour and held items (and shows the body
+    // faintly to spectators): vanilla's own draw does all of it.
+    if mh.invisible {
+        view.cache = None;
+        if let Some(m) = EXTRAS.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            m.remove(&e.id);
+        }
+        return Flow::Continue;
+    }
     if mh.pos != view.p_cur {
         view.p_prev = if view.p_cur[0].is_nan() { mh.pos } else { view.p_cur };
         view.p_cur = mh.pos;
@@ -796,6 +853,19 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         mh.under_water = get(&|x| x.is_under_water(host)) || sv("sv_under_water");
         mh.crouching = get(&|x| x.is_crouching(host)) || sv("sv_crouching");
         mh.sprinting = get(&|x| x.is_sprinting(host)) || sv("sv_sprinting");
+        let block = mh.pos.map(|c| c.floor() as i32);
+        if view.biome.as_ref().map_or(true, |(at, b)| *at != block || b.is_none()) {
+            view.biome = Some((block, ent.and_then(|x| crate::biome_at(host, x))));
+        }
+        mh.biome = view.biome.as_ref().and_then(|(_, b)| b.clone());
+        mh.in_rain = mh.synced("sv_in_rain").is_some();
+        let yaw = e.body_yaw as f64;
+        if view.yaw.0.is_finite() && dt > 0.0 {
+            let d = (yaw - view.yaw.0 + 540.0).rem_euclid(360.0) - 180.0;
+            view.yaw.1 += (d / dt - view.yaw.1) * (dt * 15.0).min(1.0);
+        }
+        view.yaw.0 = yaw;
+        mh.yaw_speed = view.yaw.1;
         mh.vehicle = ent.and_then(|x| x.vehicle(host)).map(kind_of).unwrap_or_default();
         mh.riders = {
             // The server's copy covers riders this client doesn't draw.
@@ -924,7 +994,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
     // Worn armour (zombies, skeletons, piglins...): the client knows each mob's equipment.
     // Drawn on the A&S-posed bones as the player's (`draw_armor`); hiding vanilla's model hid
     // vanilla's armour with it.
-    if total > 0 && !mh.invisible {
+    if total > 0 {
         if let Some(x) = ent {
             let l = mod_api::LivingRef::new(x);
             let mut mv = crate::Moves::default();
@@ -1030,7 +1100,8 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
     // Held items (the server's NBT names them): drawn as Java's `ItemInHandLayer` would, from
     // the arm A&S posed.
     let mut held_report = String::new();
-    if total > 0 && !mh.invisible {
+    if total > 0 {
+        let server = worn(e.id).unwrap_or_default();
         for (slot, left) in [("mainhand", false), ("offhand", true)] {
             let id = mh.synced(slot).and_then(|v| v.as_str()).unwrap_or("").to_string();
             if id.is_empty() {
@@ -1038,7 +1109,8 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
             }
             for dr in draws.iter() {
                 let Some(g) = loaded.pack.geometries.get(&dr.geometry).cloned() else { continue };
-                if let Some(ok) = draw_held(host, &mut *event.draw, &g, &pose, &base, &id, left) {
+                let stack = server[if left { 5 } else { 4 }].as_ref().filter(|st| crate::item_id(st) == id);
+                if let Some(ok) = draw_held(host, &mut *event.draw, &g, &pose, &base, &id, stack, left) {
                     held_report = format!(" held {id}: {ok} mirrored {}", HELD_MIRROR.load(std::sync::atomic::Ordering::Relaxed));
                     break;
                 }
@@ -1046,8 +1118,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         }
     }
     // Cancelling vanilla's render also drops what its dispatcher draws after the model: the
-    // flames, shadow, name tag and leash. The flames here, the rest in `draw_extras`. An
-    // invisible mob still burns and is still leashed (Java), with no shadow or name.
+    // flames, shadow, name tag and leash. The flames here, the rest in `draw_extras`.
     if total > 0 {
         let dims = ent.and_then(|x| x.dimensions(host)).unwrap_or([0.6, 1.8]);
         if mh.on_fire {
@@ -1093,21 +1164,12 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
             let from = [p_lerp[0] - b.sin() * ahead, p_lerp[1] + eye, p_lerp[2] + b.cos() * ahead];
             extra.leash = to.or(knot).map(|to| (from, to));
         }
-        if mh.invisible {
-            extra.shadow = None;
-            extra.name = None;
-        }
         EXTRAS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert(e.id, (Instant::now(), extra));
     }
     if log_now {
         debug(&format!("mob {} #{} ({} drawn, {} refused, scale {scale:.2}, pose {}, walk {:.2}{held_report}): {}", e.kind, e.id, total, refused_all, mh.pose, e.walk_speed, report.join(" | ")));
     }
 
-    // Housekeeping: forget mobs not drawn for 5 s, tell the server which to read, log queries.
-    if calls % 600 == 0 {
-        mobs.views.retain(|_, v| now - v.seen < 5.0);
-        *WANTED.lock().unwrap() = mobs.views.keys().copied().collect();
-    }
     if calls % 6000 == 3000 {
         let mut v: Vec<_> = mobs.unknown.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
@@ -1274,10 +1336,10 @@ pub fn draw_extras(host: &dyn ClientHost, draw: &mut dyn mod_api::WorldDrawConte
 // flash, the white death flash. A translucent quad of colour c and alpha a over the drawn face
 // gives exactly that mix, so a non-black overlay becomes quads laid over the mob's faces in the
 // world pass (`draw_extras`), cut to the texels each face really draws (`ans/mob_masks.json`,
-// tools/mob_masks.ps1) so gaps (a skeleton's ribs, a jacket's holes) stay clear, and dimmed by
+// tools/bundle_pack.py) so gaps (a skeleton's ribs, a jacket's holes) stay clear, and dimmed by
 // the mob's light as Bedrock lights the mixed texel. `ANS_FLASH=0` keeps the old tint.
 
-/// Solid texels of a texture (tools/mob_masks.ps1), one bool a texel, row by row.
+/// Solid texels of a texture (tools/bundle_pack.py), one bool a texel, row by row.
 struct TexMask {
     w: usize,
     h: usize,
@@ -1479,8 +1541,8 @@ fn flash_quads(
 fn flash_brightness(light: u32, time_of_day: f64) -> f32 {
     let sky = (light & 0xFF) as f32 / 16.0 / 15.0;
     let block = ((light >> 8) & 0xFF) as f32 / 16.0 / 15.0;
-    // time_of_day: 0 noon, 0.5 midnight.
-    let day = ((time_of_day * std::f64::consts::TAU).cos() * 2.0 + 0.5).clamp(0.2, 1.0) as f32;
+    // time_of_day: 0 midnight, 0.5 noon.
+    let day = (((time_of_day - 0.5) * std::f64::consts::TAU).cos() * 2.0 + 0.5).clamp(0.2, 1.0) as f32;
     let l = block.max(sky * day).clamp(0.0, 1.0);
     0.15 + 0.85 * l
 }
@@ -1578,7 +1640,7 @@ fn from_nbt(kind: &str, n: &mod_api::Compound) -> Synced {
         ("powered", "is_powered"),
         ("Sleeping", "is_sleeping_nbt"),
         ("Crouching", "is_stalking"),
-        ("HasEgg", "is_pregnant"),
+        ("has_egg", "is_pregnant"),
         ("Pumpkin", "has_head_gear"),
     ] {
         if num(k).unwrap_or(0.0) > 0.0 {
@@ -1607,7 +1669,13 @@ fn from_nbt(kind: &str, n: &mod_api::Compound) -> Synced {
             set(&mut s, "variant", (v & 0xFF) as f64);
             set(&mut s, "mark_variant", ((v >> 8) & 0xFF) as f64);
         }
-        "llama" | "trader_llama" | "parrot" | "axolotl" => {
+        // Java: lucy, wild, gold, cyan, blue. A&S's textures: lucy, cyan, gold, wild, blue.
+        "axolotl" => set(&mut s, "variant", match num("Variant").unwrap_or(0.0) as i64 {
+            1 => 3.0,
+            3 => 1.0,
+            v => v as f64,
+        }),
+        "llama" | "trader_llama" | "parrot" => {
             set(&mut s, "variant", num("Variant").unwrap_or(0.0));
             // Bedrock marks the wandering trader's llamas with `mark_variant` 1 (their decor).
             if kind == "trader_llama" {
@@ -1977,7 +2045,52 @@ fn mob_goal_states(host: &mut dyn mod_api::ServerHost, e: mod_api::EntityRef, ki
     }
 }
 
-/// `server_tick` (integrated server): reads the drawn mobs' NBT every 10 ticks.
+/// What only the server can tell about the local player (the client's own calls answer None).
+#[derive(Clone, Default)]
+pub(crate) struct LocalFacts {
+    pub in_rain: bool,
+    pub on_ground: Option<bool>,
+    pub spectator: bool,
+    pub ticks_frozen: i32,
+    pub damage_cooldown: i32,
+    pub bed: Option<mod_api::Direction>,
+    /// Each waiting cooldown group, its ticks left and the share left (1 just started).
+    pub cooldowns: Vec<(String, i32, f32)>,
+}
+
+/// The local player's entity id and UUID, for the server tick to read.
+static LOCAL_PLAYER: Mutex<Option<(u32, u128)>> = Mutex::new(None);
+static LOCAL_FACTS: Mutex<Option<LocalFacts>> = Mutex::new(None);
+
+/// The local player's facts as `server_tick` last read them; None on another server.
+pub(crate) fn local_facts(id: u32, uuid: u128) -> Option<LocalFacts> {
+    let mut me = LOCAL_PLAYER.lock().unwrap();
+    if *me != Some((id, uuid)) {
+        *me = Some((id, uuid));
+        *LOCAL_FACTS.lock().unwrap() = None;
+    }
+    let fresh = LAST_SERVER_TICK.lock().unwrap().is_some_and(|t| t.elapsed().as_secs_f64() < 5.0);
+    if fresh { LOCAL_FACTS.lock().unwrap().clone() } else { None }
+}
+
+fn read_local_facts(host: &dyn mod_api::ServerHost) {
+    let Some((id, uuid)) = *LOCAL_PLAYER.lock().unwrap() else { return };
+    let facts = host.entity(id).map(|e| LocalFacts {
+        in_rain: crate::rained_on(host, e),
+        on_ground: e.on_ground(host),
+        spectator: e.spectator(host).unwrap_or(false),
+        ticks_frozen: e.ticks_frozen(host).unwrap_or(0),
+        damage_cooldown: e.damage_cooldown_time(host).unwrap_or(0),
+        bed: mod_api::LivingRef::new(e).bed_orientation(host),
+        cooldowns: host.player(uuid).map_or_else(Vec::new, |p| {
+            let waiting = p.item_cooldowns(host).unwrap_or_default();
+            waiting.into_iter().map(|c| { let pct = p.item_cooldown_percent(host, &c.group).unwrap_or(0.0); (c.group, c.ticks_left, pct) }).collect()
+        }),
+    });
+    *LOCAL_FACTS.lock().unwrap() = facts;
+}
+
+/// `server_tick` (integrated server): reads the drawn mobs' NBT every 10 ticks, a new one at once.
 pub fn server_tick(host: &mut dyn mod_api::ServerHost) {
     *LAST_SERVER_TICK.lock().unwrap() = Some(Instant::now());
     static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1985,12 +2098,15 @@ pub fn server_tick(host: &mut dyn mod_api::ServerHost) {
     // Each mob is read every 10 ticks as before, but on its own tick (`id % 10`), so a crowd's
     // reads spread over the 10 ticks instead of landing on one.
     let phase = n % 10;
+    read_local_facts(&*host);
     let mut worn_out = Vec::new();
     let ids = WANTED.lock().unwrap().clone();
     let mut out = HashMap::new();
     let mut gone = Vec::new();
+    let known: std::collections::HashSet<u32> = SYNCED.lock().unwrap().as_ref().map(|m| m.keys().copied().collect()).unwrap_or_default();
     for id in ids.iter().copied() {
-        if id as u64 % 10 != phase {
+        // A mob not read yet is read at once: until then it wears its default look.
+        if id as u64 % 10 != phase && known.contains(&id) {
             continue;
         }
         let Some(e) = host.entity(id) else { gone.push(id); continue };
@@ -1999,6 +2115,9 @@ pub fn server_tick(host: &mut dyn mod_api::ServerHost) {
         worn_out.push((id, read_worn(&*host, e)));
         let mut s = from_nbt(&kind, &nbt);
         derive_state(host, e, &kind, &nbt, &mut s, n);
+        if crate::rained_on(&*host, e) {
+            s.insert("sv_in_rain", Value::Num(1.0));
+        }
         if let Some(m) = host.mob(e) {
             if m.target(&*host).is_some() {
                 s.insert("has_target", Value::Num(1.0));

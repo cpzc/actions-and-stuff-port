@@ -96,7 +96,10 @@ def unpack(src):
         safe_extract(zf, dest)
     # A .mcaddon (or a zip of the download) can hold the .mcpack inside it.
     if find_resource_pack(dest)[0] is None:
-        for inner in sorted(glob.glob(os.path.join(dest, "**", "*.mcpack"), recursive=True)):
+        for inner in sorted(p for ext in ("mcpack", "zip")
+                            for p in glob.glob(os.path.join(glob.escape(dest), "**", "*." + ext), recursive=True)):
+            if not zipfile.is_zipfile(inner):
+                continue
             with zipfile.ZipFile(inner) as zf:
                 safe_extract(zf, os.path.join(dest, os.path.splitext(os.path.basename(inner))[0]))
     return dest

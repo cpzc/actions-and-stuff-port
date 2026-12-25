@@ -324,7 +324,8 @@ impl Animation {
             if let Some(ch) = &ba.scale {
                 let v = sample(ch, time, env, cur.scale);
                 for i in 0..3 {
-                    t.scale[i] = cur.scale[i] * (1.0 + (v[i] - 1.0) * weight);
+                    let base = if self.override_previous { 1.0 } else { cur.scale[i] };
+                    t.scale[i] = base * (1.0 + (v[i] - 1.0) * weight);
                 }
             }
             if crate::runner::TRACE.load(std::sync::atomic::Ordering::Relaxed)
@@ -376,6 +377,24 @@ mod tests {
         let b = pose.bones["rightarm"];
         assert!((b.rotation[0] - 45.0).abs() < 1e-9);
         assert!((b.position[1] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn override_previous_replaces_scale() {
+        let c = Compiler::default();
+        let at = |over: bool| {
+            let j: Json = crate::json::from_str(&format!(r#"{{"override_previous_animation":{over},"bones":{{"b":{{"scale":[2,1,0.5]}}}}}}"#)).unwrap();
+            let a = Animation::parse("a", &j, &c);
+            let (mut v, mut t) = (Vars::default(), Vars::default());
+            let mut h = H(0.0);
+            let mut env = Env { vars: &mut v, temps: &mut t, host: &mut h, this: 0.0 };
+            let mut pose = Pose::default();
+            pose.bones.insert("b".into(), BoneTransform { scale: [3.0, 3.0, 3.0], ..Default::default() });
+            a.apply(0.0, 1.0, &mut env, &mut pose);
+            pose.bones["b"].scale
+        };
+        assert_eq!(at(true), [2.0, 1.0, 0.5]);
+        assert_eq!(at(false), [6.0, 3.0, 1.5]);
     }
 
     #[test]
