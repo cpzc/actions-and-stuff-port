@@ -1,0 +1,40 @@
+[package]
+name = "actions_engine"
+version = "0.1.0"
+edition = "2021"
+description = "Bedrock animation runtime: Molang, animations, controllers and client entity scripts, sampled to bone poses."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# None: the engine is compiled into the Horizon native mod, which takes no registry dependencies.
+
+[[bin]]
+name = "sample"
+path = "src/bin/sample.rs"
+
+[[bin]]
+name = "geostats"
+path = "src/bin/geostats.rs"
+
+[[bin]]
+name = "dumpgeo"
+path = "src/bin/dumpgeo.rs"
+
+[[bin]]
+name = "fpcheck"
+path = "src/bin/fpcheck.rs"
+
+[[bin]]
+name = "offcheck"
+path = "src/bin/offcheck.rs"
+
+[[bin]]
+name = "mobcheck"
+path = "src/bin/mobcheck.rs"
+
+[[bin]]
+name = "molangcheck"
+path = "src/bin/molangcheck.rs"

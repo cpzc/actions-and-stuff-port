@@ -1,0 +1,13 @@
+id = "actions_and_stuff"
+name = "Actions & Stuff (unofficial port)"
+version = "0.0.1"
+description = "Unofficial port of the Actions & Stuff animation pack, built from your own copy of the pack."
+authors = []
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

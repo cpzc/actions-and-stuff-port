@@ -1,0 +1,100 @@
+name: Bug report
+description: Something is broken on the build page, while installing, or in the game
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!WARNING]
+        > **Never attach your `.mcpack`, the built `.hmod` or the built resource pack zip.** They contain Oreville Studios' work, and everything in this issue is public. Screenshots, videos and logs are fine.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where is the problem?
+      options:
+        - Build page (checking the pack or building)
+        - Install (launcher, compiling, the game won't start)
+        - In game
+    validations:
+      required: true
+  - type: input
+    id: horizon-version
+    attributes:
+      label: Horizon version
+      description: The version you picked on the build page. In game it must be the same version your instance uses.
+      placeholder: e.g. nightly-2026-12-24-ee172b7 (Minecraft 26.4.1)
+    validations:
+      required: true
+  - type: input
+    id: pack-version
+    attributes:
+      label: Actions & Stuff version
+      description: The build page shows it after you choose your pack.
+      placeholder: e.g. 1.13
+    validations:
+      required: true
+  - type: dropdown
+    id: pack-style
+    attributes:
+      label: Pack style
+      options:
+        - Full
+        - Vanilla
+        - Custom
+        - Not sure, or I didn't get that far
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the steps that make it happen, such as the item you held or the mob you looked at. Screenshots and videos help. For a build page problem, also say which browser you use.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: world
+    attributes:
+      label: Where were you playing?
+      description: On a server, or a LAN world someone else hosts, mobs and other players keep their vanilla look. That is a known limit, not a bug.
+      options:
+        - Not in game
+        - Singleplayer
+        - LAN world I host
+        - LAN world someone else hosts
+        - Server
+    validations:
+      required: true
+  - type: textarea
+    id: other-mods
+    attributes:
+      label: Other mods, shaders and resource packs
+      description: List the ones that were switched on, or write "none".
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        **In game:** the mod always writes a debug log, so there is nothing to switch on. On Windows, press Win + R, paste `%TEMP%\actions_and_stuff-debug.log` and press Enter. On other systems it is in the temporary folder, usually `/tmp`. If the file doesn't exist, the mod never loaded: say so here.
+
+        The log keeps growing across sessions. For a short one, close the game, delete the file, make the problem happen again, then copy it.
+
+        **Build page:** copy the text under **Details**. **Install:** copy the launcher's error.
+
+        Read the log before you post it and remove anything private, such as your name in a folder path. It can also contain the name of your skin's texture.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send this
+      options:
+        - label: I have not attached or linked the pack, the `.hmod` or the resource pack.
+          required: true
+        - label: I checked the log and screenshots for private information.
+          required: true

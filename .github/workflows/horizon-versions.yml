@@ -1,0 +1,55 @@
+# Keeps site/versions.json (the Horizon builds the build page offers) up to date.
+# Daily: reads Horizon's release index, compile-checks the mod against each Nightly's SDK,
+# lists the ones that compile, hides the ones that don't, keeps entries marked "tested" (set by
+# hand after an in-game test) and points "default" at the newest tested one. A newer build that
+# only compiles is listed but not preselected; the newest non-pre-release is the default only
+# when no tested build is usable.
+# The logic is tools/refresh_versions.py; run it locally the same way (see its header).
+name: Refresh Horizon versions
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write   # to start the Pages deploy (a push made with GITHUB_TOKEN does not start workflows)
+
+concurrency:
+  group: horizon-versions
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check each Nightly and update versions.json
+        id: refresh
+        run: >-
+          python3 -I tools/refresh_versions.py
+          --fetch-launcher --install-toolchain
+          --work "$RUNNER_TEMP/horizon-versions"
+
+      - name: Commit versions.json if it changed
+        id: commit
+        if: steps.refresh.outputs.changed == 'true'
+        run: |
+          if git diff --quiet -- site/versions.json; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/versions.json
+          git commit -m "Refresh Horizon versions"
+          git push
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the build page
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref "${{ github.ref_name }}"

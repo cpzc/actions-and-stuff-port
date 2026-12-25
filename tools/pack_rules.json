@@ -1,0 +1,8 @@
+{
+  "_about": "Which packs are Actions & Stuff. Read by tools/build_from_mcpack.py and by the build page (site/). The resources module UUID survives re-uploads; the header UUID does not, so it is never checked. To mark a new A&S release as tested, add its manifest version to tested_versions.",
+  "module_uuids": ["22ed17a6-ea7c-5ccd-93b4-b90e86ce0046"],
+  "author_word": "oreville",
+  "signature_folder": "sounds/oreville",
+  "tested_versions": {"1.1.68": "1.13"},
+  "min_files": {"attachables": 400, "entity": 40}
+}

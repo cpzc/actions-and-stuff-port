@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Actions &amp; Stuff for Horizon: build it from your own pack</title>
+<meta name="description" content="Turn your own Actions & Stuff .mcpack into a mod for the Horizon launcher. Runs in your browser: your pack is never uploaded.">
+<meta name="theme-color" content="#0b1420">
+<link rel="icon" href="img/favicon.png">
+<link rel="canonical" href="https://cpzc.github.io/actions-and-stuff-port/">
+<meta name="google-site-verification" content="xnp5J6aiV7-RppuB2S6XmkaN4mhrwIc9gz_NlHnp56g">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cpzc.github.io/actions-and-stuff-port/">
+<meta property="og:title" content="Actions &amp; Stuff for Horizon: build it from your own pack">
+<meta property="og:description" content="Turn your own Actions &amp; Stuff .mcpack into a mod for the Horizon launcher. Runs in your browser: your pack is never uploaded.">
+<meta property="og:image" content="https://cpzc.github.io/actions-and-stuff-port/img/social-preview.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="First-person view of a flower valley at sunset, holding a lantern and a diamond sword">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Actions &amp; Stuff for Horizon: build it from your own pack">
+<meta name="twitter:description" content="Turn your own Actions &amp; Stuff .mcpack into a mod for the Horizon launcher. Runs in your browser: your pack is never uploaded.">
+<meta name="twitter:image" content="https://cpzc.github.io/actions-and-stuff-port/img/social-preview.jpg">
+<meta name="twitter:image:alt" content="First-person view of a flower valley at sunset, holding a lantern and a diamond sword">
+<style>
+  :root {
+    --sf: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --blue: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff453a;
+    --text: #fff; --sec: rgba(235,235,245,.7); --ter: rgba(235,235,245,.45);
+    --hair: rgba(255,255,255,.14);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; min-height: 100vh; font: 16px/1.45 var(--sf); color: var(--text); background: #0b1420; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
+  h1, h2, h3, p { margin: 0; }
+  a { color: var(--blue); text-decoration: none; }
+  code { font: 14px ui-monospace, SFMono-Regular, Consolas, monospace; color: #fff; background: rgba(255,255,255,.12); padding: 1px 6px; border-radius: 6px; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 3px solid rgba(10,132,255,.8); outline-offset: 2px; }
+
+  /* The wallpaper the glass sits on */
+  .wall { position: fixed; inset: 0; z-index: -2; background: url(img/sunset-valley.jpg) center / cover; transform: scale(1.06); filter: saturate(1.1) brightness(.7); }
+  .wall::after { content: ""; position: absolute; inset: 0; background:
+    radial-gradient(circle at 12% 18%, rgba(10,132,255,.38), transparent 45%),
+    radial-gradient(circle at 88% 78%, rgba(255,140,60,.32), transparent 45%),
+    linear-gradient(180deg, rgba(0,0,0,.05), rgba(0,0,0,.4)); }
+
+  /* Liquid glass: blur and saturate what is behind, a bright rim, a specular highlight on top */
+  .glass {
+    position: relative; isolation: isolate;
+    background: linear-gradient(180deg, rgba(255,255,255,.17), rgba(255,255,255,.07));
+    -webkit-backdrop-filter: blur(28px) saturate(190%); backdrop-filter: blur(28px) saturate(190%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(255,255,255,.12),
+      inset 1px 0 0 rgba(255,255,255,.18), inset -1px 0 0 rgba(255,255,255,.18), 0 20px 50px -20px rgba(0,0,0,.55);
+  }
+  .glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1; pointer-events: none;
+    background: radial-gradient(120% 60% at 20% -10%, rgba(255,255,255,.32), transparent 50%), radial-gradient(80% 50% at 110% 120%, rgba(255,255,255,.1), transparent 60%); }
+
+  /* Top tabs */
+  .top { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 4px; padding: 5px; border-radius: 999px; }
+  .top a { padding: 8px 18px; border-radius: 999px; color: var(--text); font-size: 15px; font-weight: 500; transition: background .2s; }
+  .top a:hover { background: rgba(255,255,255,.1); }
+  .top a.on { background: rgba(255,255,255,.24); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); }
+
+  /* Hero */
+  .hero { min-height: 88vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 120px 20px 60px; }
+  .appicon { width: 112px; height: 112px; border-radius: 26px; display: grid; place-items: center; margin-bottom: 28px; }
+  .appicon img { width: 72px; height: 72px; image-rendering: pixelated; filter: drop-shadow(0 6px 10px rgba(0,0,0,.35)); }
+  .hero h1 { font-size: clamp(44px, 7vw, 86px); font-weight: 700; letter-spacing: -.035em; line-height: 1; text-shadow: 0 2px 30px rgba(0,0,0,.25); }
+  .hero p { margin-top: 18px; max-width: 580px; font-size: 20px; color: rgba(255,255,255,.88); text-shadow: 0 1px 12px rgba(0,0,0,.35); }
+  .pills { display: flex; gap: 12px; margin-top: 34px; flex-wrap: wrap; justify-content: center; }
+  .badges { display: flex; gap: 10px; margin-top: 26px; flex-wrap: wrap; justify-content: center; }
+  .badges span { font-size: 13px; font-weight: 500; padding: 6px 12px; border-radius: 999px; }
+
+  /* Buttons */
+  .pill { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 50px; padding: 0 26px; border-radius: 999px; font: inherit; font-size: 17px; font-weight: 600; color: #fff; border: 0; cursor: pointer; transition: transform .15s, filter .15s; }
+  .pill:hover { filter: brightness(1.08); }
+  .pill:active { transform: scale(.97); }
+  .pill.tint { background: linear-gradient(180deg, rgba(10,132,255,.9), rgba(10,110,230,.85)); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.15), 0 12px 30px -10px rgba(10,132,255,.8); }
+  .pill:disabled { cursor: default; filter: none; transform: none; color: var(--ter); background: rgba(120,120,128,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+  .pill.small { height: 34px; padding: 0 16px; font-size: 15px; }
+  .get { flex: none; display: inline-grid; place-items: center; height: 32px; padding: 0 18px; border-radius: 999px; font-size: 15px; font-weight: 700; color: var(--blue); background: rgba(255,255,255,.9); box-shadow: 0 4px 14px -4px rgba(0,0,0,.35); }
+  .get:hover { background: #fff; }
+  .get.all { color: #fff; background: var(--blue); }
+  .linkbtn { background: none; border: 0; padding: 0; font: inherit; font-weight: 500; color: #5ab0ff; cursor: pointer; }
+
+  main { max-width: 980px; margin: 0 auto; padding: 0 20px 60px; }
+  .section-title { font-size: 34px; font-weight: 700; letter-spacing: -.025em; margin: 70px 6px 16px; text-shadow: 0 1px 16px rgba(0,0,0,.3); scroll-margin-top: 80px; }
+  .sheet { border-radius: 34px; padding: 26px; }
+  /* A darker tint under the controls keeps them readable over bright sky */
+  .sheet.glass { background: linear-gradient(180deg, rgba(22,30,46,.42), rgba(14,18,28,.36)); }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .cap { display: block; font-size: 13px; color: var(--sec); text-transform: uppercase; letter-spacing: .02em; margin: 0 14px 8px; }
+  .cap + * { margin-bottom: 0; }
+  .block + .block { margin-top: 22px; }
+  .foot { font-size: 13px; color: var(--sec); margin: 8px 14px 0; }
+  .foot.warn { color: var(--orange); }
+
+  /* Inset-grouped lists */
+  .group { border-radius: 22px; overflow: hidden; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.2); }
+  .rowi { position: relative; display: flex; align-items: center; gap: 14px; padding: 12px 16px; min-height: 56px; }
+  .rowi + .rowi::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: .5px; background: var(--hair); }
+  label.rowi { cursor: pointer; }
+  label.rowi:hover { background: rgba(255,255,255,.05); }
+  .rowi input[type=radio] { position: absolute; opacity: 0; pointer-events: none; }
+  .rowi:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
+  .rowi .ic { flex: none; width: 48px; height: 48px; border-radius: 12px; image-rendering: pixelated; box-shadow: 0 0 0 .5px rgba(255,255,255,.3); background: rgba(0,0,0,.3); object-fit: cover; }
+  .rowi .t { flex: 1; min-width: 0; }
+  .rowi b { font-weight: 600; display: block; }
+  .rowi small { color: var(--sec); font-size: 14px; display: block; overflow-wrap: anywhere; }
+  .rowi .tick { flex: none; color: var(--blue); font-weight: 700; font-size: 18px; opacity: 0; }
+  .rowi:has(input:checked) .tick { opacity: 1; }
+  .chip { flex: none; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; color: var(--sec); background: rgba(255,255,255,.12); }
+  .tested .chip { color: #fff; background: rgba(48,209,88,.85); }
+  .untested .chip { color: #1c1200; background: rgba(255,159,10,.9); }
+  .blocked .chip { color: #fff; background: rgba(255,69,58,.9); }
+  .blocked .t b { color: #ff8a82; }
+
+  /* iOS switch */
+  .sw { position: relative; flex: none; width: 51px; height: 31px; }
+  .sw input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+  .sw span { position: absolute; inset: 0; border-radius: 999px; background: rgba(120,120,128,.36); transition: background .2s; }
+  .sw span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 3px 8px rgba(0,0,0,.18); transition: left .2s; }
+  .sw input:checked + span { background: var(--green); }
+  .sw input:checked + span::after { left: 22px; }
+  .sw input:focus-visible + span { outline: 3px solid rgba(10,132,255,.8); outline-offset: 2px; }
+
+  /* Segmented control */
+  .segm { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border-radius: 999px; background: rgba(0,0,0,.24); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.2); }
+  .segm label { position: relative; text-align: center; padding: 8px 6px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--sec); cursor: pointer; transition: background .2s, color .2s; white-space: nowrap; }
+  .segm input { position: absolute; opacity: 0; pointer-events: none; }
+  .segm label:has(input:checked) { color: #fff; background: rgba(255,255,255,.26); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 4px 12px rgba(0,0,0,.2); }
+  .segm label:has(input:focus-visible) { outline: 3px solid rgba(10,132,255,.8); }
+  .segm label:has(input:disabled) { cursor: default; }
+  .stylepic { margin-top: 12px; border-radius: 22px; aspect-ratio: 16 / 8; background: url(img/rider-valley.jpg) center / cover; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.3); display: flex; align-items: flex-end; padding: 14px; transition: filter .3s; }
+  .stylepic.s1 { background-image: url(img/animals-meadow.jpg); }
+  .stylepic.s2 { filter: grayscale(.75); }
+  .stylepic span { font-size: 14px; padding: 6px 12px; border-radius: 999px; }
+  .rpmode { padding: 4px 16px 14px; }
+
+  /* Drop zone */
+  .drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 280px; padding: 30px; border-radius: 28px; text-align: center; cursor: pointer;
+    background: rgba(0,0,0,.18); border: 2px dashed rgba(255,255,255,.35); transition: background .2s, border-color .2s, transform .2s; }
+  .drop:hover { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.6); }
+  .drop.over { background: rgba(10,132,255,.18); border-color: var(--blue); transform: scale(1.01); }
+  .drop:focus-within { border-color: var(--blue); }
+  .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .drop .appicon { width: 84px; height: 84px; border-radius: 20px; margin: 0 0 6px; }
+  .drop .appicon img { width: 54px; height: 54px; }
+  .drop strong { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+  .drop span { color: var(--sec); }
+  .drop .pill { margin-top: 8px; pointer-events: none; }
+  .fine { text-align: center; font-size: 13px; color: var(--sec); margin: 14px auto 0; max-width: 620px; }
+
+  .go { width: 100%; margin-top: 24px; height: 56px; font-size: 18px; }
+  .why { text-align: center; font-size: 13px; color: var(--sec); margin-top: 10px; }
+
+  /* Progress, like a Live Activity */
+  .activity { display: flex; align-items: center; gap: 18px; padding: 4px; }
+  .ring { --pct: 0; flex: none; width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center;
+    background: conic-gradient(var(--green) calc(var(--pct) * 1%), rgba(255,255,255,.15) 0); transition: --pct .4s; }
+  .ring span { width: 62px; height: 62px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; background: rgba(20,26,34,.82); }
+  .activity .t { flex: 1; min-width: 0; }
+  .activity b { display: block; font-size: 19px; font-weight: 600; }
+  .activity small { display: block; color: var(--sec); font-size: 15px; }
+  .activity #stage { color: #fff; }
+  .activity .time { color: var(--sec); font-variant-numeric: tabular-nums; font-size: 17px; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; color: var(--sec); font-size: 14px; }
+  pre { max-height: 260px; overflow: auto; margin: 10px 0 0; padding: 14px; border-radius: 16px; background: rgba(0,0,0,.45); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.2); font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: #d6d6d6; }
+
+  .result { text-align: center; padding: 8px 0 18px; }
+  .result .big { width: 64px; height: 64px; margin: 0 auto 12px; border-radius: 50%; display: grid; place-items: center; font-size: 32px; font-weight: 700; color: #fff; background: var(--green); box-shadow: 0 10px 30px -8px rgba(48,209,88,.8), inset 0 1px 0 rgba(255,255,255,.5); }
+  .result.bad .big { background: var(--red); box-shadow: 0 10px 30px -8px rgba(255,69,58,.8), inset 0 1px 0 rgba(255,255,255,.5); }
+  .result h3 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+  .result p { color: var(--sec); margin-top: 6px; }
+  .row2 { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 22px; }
+  .note { text-align: center; color: var(--orange); font-size: 14px; margin-top: 14px; }
+
+  /* Install and about */
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+  .steps > li { border-radius: 28px; padding: 24px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px 28px; align-items: center; }
+  .steps > li.glass { background: linear-gradient(180deg, rgba(22,30,46,.5), rgba(14,18,28,.44)); }
+  .steps > li.wide { grid-template-columns: minmax(0, 1fr); }
+  .steps .n { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: rgba(255,255,255,.22); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); }
+  .steps h3 { font-size: 20px; font-weight: 600; letter-spacing: -.01em; margin-top: 12px; }
+  .steps p, .steps .do { color: rgba(235,235,245,.82); font-size: 15px; margin: 8px 0 0; }
+  .steps .do { padding-left: 20px; }
+  .steps .do li + li { margin-top: 6px; }
+  .steps b { color: #fff; font-weight: 600; }
+  .steps code { overflow-wrap: anywhere; }
+  .steps .opt { font-size: 13px; font-weight: 600; color: var(--sec); margin-left: 6px; white-space: nowrap; }
+  .pic { margin: 0; min-width: 0; }
+  .pic + .pic { margin-top: 14px; }
+  .pic a { display: block; border-radius: 16px; }
+  .pic img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto; border-radius: 16px; box-shadow: 0 0 0 .5px rgba(255,255,255,.35), 0 14px 34px -16px rgba(0,0,0,.7); }
+  .pic.tall img { max-height: 400px; }
+  .pic figcaption { text-align: center; font-size: 13px; color: var(--sec); margin-top: 8px; }
+  .tree { list-style: none; margin: 0; padding: 14px 16px; border-radius: 16px; background: rgba(0,0,0,.36); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.25); font-size: 14px; }
+  .tree ul { list-style: none; margin: 0; padding-left: 22px; }
+  .tree li { margin-top: 6px; overflow-wrap: anywhere; }
+  .tree > li:first-child { margin-top: 0; }
+  .tree svg { width: 18px; height: 18px; vertical-align: -4px; margin-right: 6px; }
+  .tree .yes { color: #6ee787; font-weight: 600; }
+  .tree .no { color: #ff9a93; font-weight: 600; }
+  .fixes-title { font-size: 22px; font-weight: 700; letter-spacing: -.02em; margin: 30px 6px 0; text-shadow: 0 1px 16px rgba(0,0,0,.3); }
+  .after { text-align: center; color: rgba(255,255,255,.85); font-size: 14px; margin: 16px auto 0; max-width: 640px; text-shadow: 0 1px 10px rgba(0,0,0,.4); }
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .shot:first-child { grid-column: 1 / -1; aspect-ratio: 16 / 8.5; }
+  .shot { margin: 0; border-radius: 30px; overflow: hidden; position: relative; aspect-ratio: 16 / 11; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.35), 0 20px 50px -20px rgba(0,0,0,.6); }
+  .shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .shot figcaption { position: absolute; left: 14px; bottom: 14px; padding: 8px 14px; border-radius: 999px; font-size: 14px; font-weight: 500; }
+  .faq { margin-top: 14px; padding: 8px; }
+  .faq .group { background: transparent; box-shadow: none; }
+  .faq .rowi { align-items: flex-start; flex-direction: column; gap: 2px; padding: 14px 16px; }
+  .nodesk { text-align: center; padding: 30px 10px; }
+  .nodesk strong { display: block; font-size: 22px; margin-bottom: 8px; }
+  .nodesk p { color: var(--sec); }
+
+  footer { text-align: center; font-size: 13px; color: var(--sec); padding: 30px 20px 50px; text-shadow: 0 1px 8px rgba(0,0,0,.5); }
+  footer p + p { margin-top: 4px; }
+  @property --pct { syntax: "<number>"; inherits: false; initial-value: 0; }
+  @media (max-width: 820px) {
+    .cols, .shots { grid-template-columns: 1fr; }
+    .steps > li { grid-template-columns: minmax(0, 1fr); padding: 18px; }
+    .sheet { padding: 16px; border-radius: 28px; }
+  }
+  @media (max-width: 520px) { .top a { padding: 8px 14px; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+  @media (prefers-reduced-transparency: reduce) { .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(28,34,44,.96); } }
+</style>
+</head>
+<body>
+<div class="wall" aria-hidden="true"></div>
+<nav class="top glass" aria-label="Sections">
+  <a class="on" href="#build">Build</a><a href="#install">Install</a><a href="#about">About</a>
+</nav>
+
+<header class="hero">
+  <div class="appicon glass"><img src="img/favicon.png" alt=""></div>
+  <h1>Actions &amp; Stuff<br>for Horizon</h1>
+  <p>Turn your own Actions &amp; Stuff pack into a Minecraft: Java Edition mod. Built on your computer. Never uploaded.</p>
+  <div class="pills"><a class="pill tint" href="#build">Build Your Mod</a><a class="pill glass" href="#install">How to Install</a></div>
+  <div class="badges"><span class="glass">Runs in your browser</span><span class="glass">Tested with A&amp;S 1.13</span><span class="glass">Unofficial port</span></div>
+</header>
+
+<main>
+  <h2 class="section-title" id="build">Build</h2>
+  <section class="sheet glass" aria-live="polite" aria-labelledby="build">
+    <!-- 1. Drop the pack -->
+    <div id="s-drop">
+      <label class="drop" id="slot">
+        <input type="file" id="file" accept=".mcpack,.mcaddon,.zip">
+        <div class="appicon glass"><img src="img/favicon.png" alt=""></div>
+        <strong>Drop your Actions &amp; Stuff pack</strong>
+        <span>The .mcpack file. It's checked right away and never leaves this computer.</span>
+        <span class="pill glass small">Choose File</span>
+      </label>
+      <p class="fine">Use a desktop browser (Chrome, Edge, Firefox or Helium) with about 2 GB of free memory. The first build downloads about 60 MB of build tools.</p>
+    </div>
+
+    <!-- Phones and tablets: Horizon is desktop-only, and the build needs desktop memory -->
+    <div id="s-nodesk" class="nodesk" hidden>
+      <strong>Open this page on a computer</strong>
+      <p>Horizon runs on Windows, macOS and Linux, and building the mod needs a desktop browser with about 2 GB of free memory.</p>
+    </div>
+
+    <!-- 2. Options -->
+    <div id="s-options" hidden>
+      <div class="cols">
+        <div>
+          <div class="block">
+            <span class="cap">Your pack</span>
+            <div class="group" id="packline">
+              <div class="rowi"><img class="ic" id="pack-icon" src="img/favicon.png" alt=""><span class="t"><b id="pack-title"></b><small id="pack-sub"></small></span><span class="chip" id="pack-mark"></span></div>
+              <div class="rowi"><button class="linkbtn" type="button" id="change">Choose Another Pack</button></div>
+            </div>
+          </div>
+          <div class="block" id="opts-h">
+            <span class="cap" id="hv-label">Horizon version</span>
+            <div class="group" role="radiogroup" aria-labelledby="hv-label" id="horizon"></div>
+            <p class="foot" id="horizon-hint"></p>
+          </div>
+        </div>
+        <div id="opts">
+          <div class="block">
+            <span class="cap" id="exp-label">Pack style</span>
+            <div class="segm" role="radiogroup" aria-labelledby="exp-label" id="experiences"></div>
+            <div class="stylepic" id="stylepic"><span class="glass" id="style-about"></span></div>
+          </div>
+          <div class="block">
+            <span class="cap">What to build</span>
+            <div class="group">
+              <label class="rowi"><span class="t"><b>Mod (.hmod)</b><small>Animations, held items, mobs and effects, for the Horizon launcher</small></span>
+                <span class="sw"><input type="checkbox" id="out-mod" checked role="switch"><span></span></span></label>
+              <label class="rowi"><span class="t"><b>Java resource pack (.zip)</b><small>Actions &amp; Stuff's look for Java's own textures</small></span>
+                <span class="sw"><input type="checkbox" id="out-rp" role="switch"><span></span></span></label>
+              <div class="rpmode" id="rpmode" hidden>
+                <div class="segm" role="radiogroup" aria-label="Resource pack contents">
+                  <label><input type="radio" name="rp" value="icons">Icons only</label>
+                  <label><input type="radio" name="rp" value="all" checked>Icons and textures</label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="note" id="memwarn" hidden>This computer reports little memory. The build may stop partway; close other tabs before you start.</p>
+      <button class="pill tint go" type="button" id="go">Build</button>
+      <p class="why" id="go-why">Takes a few minutes. Keep this tab open.</p>
+    </div>
+
+    <!-- 3. Building -->
+    <div id="s-work" hidden>
+      <div class="activity">
+        <div class="ring" id="ring" role="progressbar" aria-label="Build progress" aria-valuemin="0" aria-valuemax="100"><span id="pct">0%</span></div>
+        <span class="t"><b id="build-title">Building your mod</b><small id="stage">Starting</small><small id="work-what"></small></span>
+        <span class="time" id="time">0:00</span>
+      </div>
+      <p class="fine">Keep this tab open. You can switch to other tabs while it works.</p>
+      <details><summary>Show details</summary><pre id="log"></pre></details>
+    </div>
+
+    <!-- 4. Done -->
+    <div id="s-done" hidden>
+      <div class="result"><div class="big">&#10003;</div><h3 id="done-title">Your mod is ready</h3><p id="done-sub"></p></div>
+      <div class="group" id="downloads"></div>
+      <p class="note" id="warnings" hidden></p>
+      <div class="row2">
+        <a class="pill tint" href="#install">How to Install</a>
+        <button class="pill glass" type="button" id="again">Build Another</button>
+      </div>
+    </div>
+
+    <!-- 5. Failed -->
+    <div id="s-failed" hidden>
+      <div class="result bad"><div class="big">!</div><h3>The build didn't finish</h3><p id="reason"></p></div>
+      <div class="row2"><button class="pill tint" type="button" id="retry">Try Again</button></div>
+      <details open><summary>Details</summary><pre id="log2"></pre></details>
+    </div>
+  </section>
+
+  <h2 class="section-title" id="install">Install</h2>
+  <ol class="steps">
+    <li class="glass">
+      <div><span class="n" aria-hidden="true">1</span><h3>Set the Horizon version</h3>
+        <p>You built for <b class="vname">the version you picked above</b>. Your instance must use that same version.</p>
+        <ol class="do">
+          <li>In the Horizon launcher, open <b>Versions</b>. Find <b class="vlaunch">your version</b> and press <b>Install</b>.</li>
+          <li>Open your instance and press the pencil button. Go to <b>Installation</b>.</li>
+          <li>Choose <b>Nightly</b>. Under <b>Engine version</b>, pick <b class="vlaunch">your version</b><span class="vcode"></span>. Then press <b>Save</b>.</li>
+        </ol>
+        <p>Don't leave it on <b>Latest</b>. It moves to each new version, and the mod won't match any more.</p></div>
+      <figure class="pic"><a href="img/install-version.jpg" target="_blank" rel="noopener"><img src="img/install-version.jpg" width="712" height="408" loading="lazy" alt="Launcher, instance settings, Installation: Nightly is chosen, and Dec 24 update with the code ee172b7 is ticked in the Engine version list, below Latest"></a><figcaption><span class="vexample">Pick the version you built for, not Latest.</span></figcaption></figure>
+    </li>
+    <li class="glass">
+      <div><span class="n" aria-hidden="true">2</span><h3>Add the .hmod</h3>
+        <ol class="do">
+          <li>On your instance's page, press the folder button.</li>
+          <li>Open the <code>horizon-native-mods</code> folder. If it isn't there, make it, with exactly that name.</li>
+          <li>Move the <code>.hmod</code> file into it. Don't unzip it.</li>
+        </ol>
+        <p>If you used <b>Download all</b>, unzip that file first. The <code>.hmod</code> is inside.</p></div>
+      <div><figure class="pic"><a href="img/install-folder.jpg" target="_blank" rel="noopener"><img src="img/install-folder.jpg" width="500" height="216" loading="lazy" alt="Launcher, an instance page: the folder button is circled, between the version button and the pencil button"></a><figcaption>The folder button opens the instance folder.</figcaption></figure>
+        <figure class="pic"><ul class="tree">
+          <li><svg viewBox="0 0 24 24" fill="#7ab8ff" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Your instance folder
+            <ul>
+              <li><svg viewBox="0 0 24 24" fill="#7ab8ff" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>horizon-native-mods <span class="yes">&#10003; here</span>
+                <ul><li><svg viewBox="0 0 24 24" fill="#e8ecf4" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/></svg>your .hmod file</li></ul></li>
+              <li><svg viewBox="0 0 24 24" fill="#7ab8ff" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>horizon-mods <span class="no">&#10007; not here</span></li>
+            </ul></li>
+        </ul><figcaption>Illustration: where the file goes.</figcaption></figure></div>
+    </li>
+    <li class="glass">
+      <div><span class="n" aria-hidden="true">3</span><h3>Switch the mod on</h3>
+        <p>Back in the launcher, scroll down to <b>Installed mods</b>. Turn on the switch next to <b>actions_and_stuff</b>.</p>
+        <p>Not in the list? Click another instance and then yours again, so the list reloads.</p></div>
+      <figure class="pic"><a href="img/install-switch.jpg" target="_blank" rel="noopener"><img src="img/install-switch.jpg" width="802" height="214" loading="lazy" alt="Launcher, Installed mods tab: actions_and_stuff is listed as a Native mod, and its switch, still off, is circled"></a><figcaption>Turn this switch on.</figcaption></figure>
+    </li>
+    <li class="glass">
+      <div><span class="n" aria-hidden="true">4</span><h3>Allow native mods</h3>
+        <p>The launcher asks if you want to allow native mods. The mod needs this. Press <b>Allow</b> if you trust this project.</p>
+        <p>A native mod is code that runs with your rights, like any program you install. You can take the permission back in the launcher under <b>Settings &gt; Storage</b>.</p>
+        <p>The first time, the launcher also downloads a compiler of about 500 MB.</p></div>
+      <figure class="pic tall"><a href="img/install-allow.jpg" target="_blank" rel="noopener"><img src="img/install-allow.jpg" width="520" height="573" loading="lazy" alt="Launcher question: Allow native mods? It names Actions and Stuff (unofficial port), says a compiler of 511.7 MB is downloaded first, and has the buttons Cancel and Allow. Allow is circled."></a><figcaption>The question the launcher asks.</figcaption></figure>
+    </li>
+    <li class="glass">
+      <div><span class="n" aria-hidden="true">5</span><h3>Add the resource pack <span class="opt">Optional</span></h3>
+        <p>Only if you built the Java resource pack too.</p>
+        <ol class="do">
+          <li>Open the <b>Resource packs</b> tab, next to Installed mods.</li>
+          <li>Press <b>Add pack&hellip;</b> and choose the <code>.zip</code>. Don't unzip it.</li>
+          <li>Turn its switch on.</li>
+        </ol>
+        <p>You can also put the zip in the instance's <code>resourcepacks</code> folder and turn it on in the game's options.</p></div>
+      <figure class="pic"><a href="img/install-pack.jpg" target="_blank" rel="noopener"><img src="img/install-pack.jpg" width="802" height="192" loading="lazy" alt="Launcher, Resource packs tab: Actions-and-Stuff-Java-icons.zip is listed and its switch is on. The Add pack button is at the top right."></a><figcaption>The pack is added and switched on.</figcaption></figure>
+    </li>
+    <li class="glass wide">
+      <div><span class="n" aria-hidden="true">6</span><h3>Press Play and wait</h3>
+        <p>Before the first start, the launcher compiles the mod on your computer. <b>This can take 15 minutes or more on a slow or busy PC.</b> Leave the launcher open and let it finish.</p>
+        <p>To check that it works, hold a sword in first person. It should be 3D and move as you look around.</p></div>
+    </li>
+  </ol>
+
+  <h3 class="fixes-title">Something not right?</h3>
+  <div class="sheet glass faq">
+    <div class="group">
+      <div class="rowi"><b>The game starts but looks like normal Minecraft</b><small>The mod isn't loaded. Check that the .hmod is in horizon-native-mods, that its switch is on under Installed mods, and that you allowed native mods.</small></div>
+      <div class="rowi"><b>The mod isn't in the Installed mods list</b><small>It is probably in the wrong folder. In horizon-mods it is ignored, with no warning. Move it to horizon-native-mods.</small></div>
+      <div class="rowi"><b>The launcher says the mod is for another version, or it won't compile</b><small>Set the instance to the version you built for (step 1). Or build the mod again on this page for the version you play.</small></div>
+      <div class="rowi"><b>The first start looks stuck</b><small>It is most likely still compiling. Give it at least 15 minutes, and close other heavy programs to speed it up.</small></div>
+    </div>
+  </div>
+  <p class="after">Don't share what you built: it contains Actions &amp; Stuff. Anyone who wants it can build their own from their own pack.</p>
+
+  <h2 class="section-title" id="about">What you get</h2>
+  <div class="shots">
+    <figure class="shot"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/animals-meadow.jpg"><img src="img/animals.webp" alt="A fox, pig, sheep, llama and cow among pink petals on a cherry grove hilltop. In the animated version a player in diamond armour rides past on a horse, with the sheep and cow following." loading="lazy"></picture><figcaption class="glass">Animated mobs and riding</figcaption></figure>
+    <figure class="shot"><img src="img/sunset-valley.jpg" alt="First person above a river valley at sunset, holding a lantern in the off hand and a diamond sword in the main hand, with cherry trees along the ridge" loading="lazy"><figcaption class="glass">3D held items and animations</figcaption></figure>
+    <figure class="shot"><img src="img/rider-valley.jpg" alt="A player in diamond armour on horseback under a cherry tree, looking out over a misty valley" loading="lazy"><figcaption class="glass">Animated player and riding</figcaption></figure>
+  </div>
+  <p class="after">Taken in game with the mod, its Java resource pack and the Luminarch shader pack. Shaders are not included.</p>
+  <div class="sheet glass faq">
+    <div class="group">
+      <div class="rowi"><b>Is my pack uploaded?</b><small>No. The page downloads the build tools into your browser and runs them there. Your pack never leaves your computer.</small></div>
+      <div class="rowi"><b>Which Actions &amp; Stuff versions work?</b><small>Version 1.13 is tested. Other versions are allowed but marked untested, so some things may look wrong.</small></div>
+      <div class="rowi"><b>What are the pack styles?</b><small>Actions &amp; Stuff's own variants. Full has everything, Vanilla keeps Minecraft's textures, and Custom is made to sit on top of other texture packs.</small></div>
+      <div class="rowi"><b>Why do I need my own copy?</b><small>Actions &amp; Stuff is Oreville Studios' work. Apart from the screenshots, this page contains none of it: it only converts the pack you already have.</small></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <p>Unofficial fan project. Not affiliated with or endorsed by Oreville Studios, Mojang, Microsoft or Apple.</p>
+  <p>Actions &amp; Stuff belongs to Oreville Studios.</p>
+</footer>
+
+<script src="packcheck.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const STEPS = ["s-drop", "s-nodesk", "s-options", "s-work", "s-done", "s-failed"];
+const STAGES = [
+  ["== Unpacking", "Unpacking your pack", 10],
+  ["== Getting Java", "Downloading Minecraft's item textures", 14],
+  ["== Bundling models", "Converting models, animations and textures", 22],
+  ["== Bundling sounds", "Converting sounds", 80],
+  ["== Packaging", "Packaging the mod", 92],
+  // the resource pack (tools/build_resource_pack.py)
+  ["== Getting Java's textures", "Downloading Minecraft's textures", 15],
+  ["== Converting item icons", "Converting item icons", 35],
+  ["== Converting block", "Converting block, sky and world textures", 45],
+  ["== Adding random", "Adding random block variants", 70],
+  ["== Restyling the GUI", "Restyling the GUI", 78],
+  ["== Writing the zip", "Writing the resource pack", 96],
+];
+// With both outputs chosen, the mod takes the first 80% of the bar and the resource pack the rest.
+let phases = [[0, 100]], phase = 0;
+const barPct = (pct) => Math.round(phases[phase][0] + pct * (phases[phase][1] - phases[phase][0]) / 100);
+let rules = null, versions = null, file = null, check = null;
+let worker = null, timer = null, started = 0, logText = "", warnings = [], urls = [];
+
+function show(id) { for (const s of STEPS) $(s).hidden = s !== id; }
+let iconUrl = null;
+function setIcon(blob) {
+  if (iconUrl) URL.revokeObjectURL(iconUrl);
+  iconUrl = blob ? URL.createObjectURL(blob) : null;
+  $("pack-icon").src = iconUrl || "img/favicon.png";
+}
+function setStage(text, pct) {
+  $("stage").textContent = text;
+  if (pct != null) { $("ring").style.setProperty("--pct", pct); $("pct").textContent = pct + "%"; $("ring").setAttribute("aria-valuenow", pct); }
+}
+function log(line) {
+  logText += line + "\n";
+  $("log").textContent = logText;
+  $("log").scrollTop = $("log").scrollHeight;
+  for (const [prefix, text, pct] of STAGES) if (line.startsWith(prefix)) setStage(text, barPct(pct));
+  if (/^warning:/i.test(line)) warnings.push(line.replace(/^warning:\s*/i, ""));
+}
+
+const isPhone = () =>
+  (navigator.userAgentData && navigator.userAgentData.mobile) ||
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); // iPadOS reports as a Mac
+
+function getWorker() {
+  if (!worker) {
+    worker = new Worker("worker.js");
+    worker.onmessage = ({ data }) => {
+      if (data.type === "log") log(data.text);
+      else if (data.type === "stage") { if (!$("s-work").hidden) setStage(data.text, barPct(data.pct)); }
+      else if (data.type === "phase") phase = Math.min(data.index, phases.length - 1);
+      else if (data.type === "done") finish(data);
+      else if (data.type === "error") fail(data.text);
+    };
+    worker.onerror = (e) => fail(e.message || "the build tools could not start");
+  }
+  return worker;
+}
+
+// ---- Horizon versions
+function versionLabel(v) {
+  const kind = v.release ? "Release" : "Nightly";
+  return `${kind} ${v.date} \u00b7 ${v.horizon.slice(0, 7)}${v.status === "tested" ? " \u2713" : ""}`;
+}
+function fillVersions() {
+  const box = $("horizon");
+  box.innerHTML = "";
+  // Tested builds the mod no longer compiles against stay in the file but are not offered.
+  const usable = versions.versions.filter((v) => v.compiles !== false);
+  if (usable.length) versions.versions = usable;
+  if (!versions.versions.some((v) => v.tag === versions.default)) versions.default = (versions.versions.find((v) => v.status === "tested") || versions.versions[0]).tag;
+  for (const v of versions.versions) {
+    const l = document.createElement("label");
+    l.className = "rowi" + (v.status === "tested" ? "" : " untested");
+    l.innerHTML = `<input type="radio" name="hv"><span class="t"><b></b><small></small></span>${v.status === "tested" ? "" : '<span class="chip">Untested</span>'}<span class="tick">\u2713</span>`;
+    const input = l.querySelector("input");
+    input.value = v.tag; input.checked = v.tag === versions.default;
+    l.querySelector("b").textContent = `${v.release ? "Release" : "Nightly"} ${v.date}`;
+    l.querySelector("small").textContent = `${v.horizon.slice(0, 7)} \u00b7 Minecraft ${v.game} \u00b7 ${v.status === "tested" ? "Tested in game" : "Compiles, not tested in game"}`;
+    box.appendChild(l);
+  }
+  updateVersionHint();
+}
+function currentVersion() {
+  const input = document.querySelector("input[name=hv]:checked");
+  return versions.versions.find((v) => v.tag === (input ? input.value : versions.default));
+}
+function updateVersionHint() {
+  const v = currentVersion();
+  const h = $("horizon-hint");
+  const tested = v.status === "tested", isDefault = v.tag === versions.default;
+  const newer = tested && isDefault && versions.versions.some((o) => o.status !== "tested" && o.date > v.date);
+  h.className = "foot" + (tested ? "" : " warn");
+  h.textContent = tested
+    ? `${isDefault ? "Recommended. " : ""}Minecraft ${v.game}. Tested in game with this Horizon build.${newer ? " A newer Horizon is listed, but it isn't tested in game yet." : ""}`
+    : `Minecraft ${v.game}. The mod compiles for this Horizon build, but nobody has tried it in game yet.`;
+  for (const el of document.querySelectorAll(".vname")) el.textContent = "Horizon " + v.tag;
+}
+
+// ---- After a pack is dropped
+async function takeFile(f) {
+  if (!f) return;
+  file = f; check = null;
+  $("pack-title").textContent = "Checking\u2026";
+  $("pack-sub").textContent = f.name; $("pack-mark").textContent = "Checking";
+  setIcon(null);
+  $("packline").className = "group";
+  $("opts").hidden = false; $("opts-h").hidden = false;
+  fillExperiences([]);
+  refreshGo();
+  show("s-options");
+  let result;
+  try { result = await checkPack(f, rules); }
+  catch (e) { result = { ok: true, tested: false, unknown: true, subpacks: [] }; } // the build checks again
+  if (file !== f) return; // another pack was dropped meanwhile
+  check = result;
+  setIcon(check.icon);
+  const line = $("packline");
+  if (!check.ok) {
+    line.className = "group blocked";
+    $("pack-mark").textContent = "Can't use";
+    $("pack-title").textContent = check.error;
+    $("pack-sub").textContent = f.name + (check.version ? " \u00b7 version " + check.version : "");
+  } else {
+    // Load the build tools in the background while the options are chosen.
+    getWorker().postMessage({ type: "preload" });
+    if (check.unknown) {
+      line.className = "group untested";
+      $("pack-mark").textContent = "Unchecked";
+      $("pack-title").textContent = "This browser couldn't read the pack before building";
+      $("pack-sub").textContent = f.name + " \u00b7 the build will check it";
+    } else {
+      line.className = "group " + (check.tested ? "tested" : "untested");
+      $("pack-mark").textContent = check.tested ? "Tested" : "Untested";
+      $("pack-title").textContent = check.tested
+        ? `Actions & Stuff ${check.release}`
+        : `Actions & Stuff ${check.version}: not tested with this port`;
+      $("pack-sub").textContent = f.name + (check.tested ? "" : " \u00b7 it will build, but some things may look wrong or be missing");
+    }
+  }
+  $("opts").hidden = $("opts-h").hidden = !check.ok;
+  fillExperiences(check.subpacks || []);
+  refreshGo();
+}
+
+function fillExperiences(subs) {
+  const box = $("experiences");
+  box.innerHTML = "";
+  const list = subs.length ? [...subs].reverse() : [{ folder: "", name: check ? "The pack as it is" : "\u2026", about: "" }];
+  list.forEach((s, i) => {
+    const l = document.createElement("label");
+    l.innerHTML = `<input type="radio" name="sub">`;
+    const input = l.querySelector("input");
+    input.value = s.folder; input.checked = i === 0;
+    input.dataset.name = s.name; input.dataset.about = s.about; input.dataset.i = i;
+    l.append(s.name.replace(/\s*Experience$/, ""));
+    box.appendChild(l);
+  });
+  updateStyle();
+}
+function updateStyle() {
+  const input = document.querySelector("input[name=sub]:checked");
+  const about = input ? (input.dataset.about || input.dataset.name) : "";
+  $("style-about").textContent = input && +input.dataset.i === 0 && document.querySelectorAll("input[name=sub]").length > 1 ? about + " \u00b7 recommended" : about;
+  $("style-about").hidden = !about;
+  $("stylepic").className = "stylepic s" + (input ? input.dataset.i : 0);
+}
+
+function refreshGo() {
+  const blocked = check && !check.ok;
+  const nothing = !$("out-mod").checked && !$("out-rp").checked;
+  for (const r of document.querySelectorAll("input[name=rp]")) r.disabled = !$("out-rp").checked;
+  $("rpmode").hidden = !$("out-rp").checked;
+  $("go").disabled = !check || blocked || nothing;
+  $("go-why").textContent = !check ? "Checking your pack\u2026"
+    : blocked ? "Choose your Actions & Stuff pack to continue."
+    : nothing ? "Choose at least one thing to build." : "Takes a few minutes. Keep this tab open.";
+}
+
+function chosenExperience() {
+  const input = document.querySelector("input[name=sub]:checked");
+  return input ? { folder: input.value, name: input.dataset.name } : { folder: "", name: "" };
+}
+
+// ---- Build
+function build() {
+  const v = currentVersion(), exp = chosenExperience();
+  logText = ""; warnings = [];
+  $("log").textContent = "";
+  $("build-title").textContent = $("out-mod").checked ? "Building your mod" : "Building your resource pack";
+  $("work-what").textContent = `${exp.name ? exp.name + " \u00b7 " : ""}for Horizon ${v.tag}`;
+  show("s-work"); setStage("Loading the build tools", 2);
+  started = Date.now();
+  clearInterval(timer);
+  $("time").textContent = "0:00";
+  timer = setInterval(() => {
+    const s = Math.floor((Date.now() - started) / 1000);
+    $("time").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }, 1000);
+  const mod = $("out-mod").checked;
+  const rpInput = document.querySelector("input[name=rp]:checked");
+  const rp = $("out-rp").checked ? (rpInput ? rpInput.value : "all") : null;
+  phases = mod && rp ? [[0, 80], [80, 100]] : [[0, 100]];
+  phase = 0;
+  getWorker().postMessage({ type: "build", file, subpack: exp.folder, game: v.game, horizon: v.horizon, mixins: v.mixins, mod, rp });
+}
+
+// A zip with the files stored as they are (both outputs are already compressed).
+const CRC = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
+function storedZip(files) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const { name, bytes } of files) {
+    const n = new TextEncoder().encode(name), crc = crc32(bytes);
+    const head = (sig, extra) => {
+      const h = new DataView(new ArrayBuffer(extra ? 46 : 30));
+      let p = 0;
+      const u32 = (v) => { h.setUint32(p, v, true); p += 4; }, u16 = (v) => { h.setUint16(p, v, true); p += 2; };
+      u32(sig); if (extra) u16(20);
+      u16(20); u16(0x0800); u16(0); u16(0); u16(0x21); // version, UTF-8 names, stored, time/date 1980-01-01
+      u32(crc); u32(bytes.length); u32(bytes.length); u16(n.length); u16(0);
+      if (extra) { u16(0); u16(0); u16(0); u32(0); u32(offset); }
+      return new Uint8Array(h.buffer);
+    };
+    const local = head(0x04034b50, false);
+    parts.push(local, n, bytes);
+    central.push(head(0x02014b50, true), n);
+    offset += local.length + n.length + bytes.length;
+  }
+  const size = central.reduce((s, b) => s + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, size, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
+
+function downloadRow(box, title, about, blob, fname, label = "Download") {
+  const url = URL.createObjectURL(blob);
+  urls.push(url);
+  const row = document.createElement("div");
+  row.className = "rowi";
+  row.innerHTML = `<img class="ic" alt=""><span class="t"><b></b><small></small></span><a class="get${label === "Download" ? "" : " all"}" download></a>`;
+  row.querySelector("img").src = iconUrl || "img/favicon.png";
+  row.querySelector("b").textContent = title;
+  row.querySelector("small").textContent = about;
+  const a = row.querySelector("a");
+  a.href = url; a.download = fname; a.textContent = label;
+  box.appendChild(row);
+}
+
+function finish({ outputs }) {
+  clearInterval(timer);
+  setStage("Done", 100);
+  const v = currentVersion(), exp = chosenExperience();
+  for (const u of urls) URL.revokeObjectURL(u);
+  urls = [];
+  const box = $("downloads");
+  box.innerHTML = "";
+  const mb = (b) => b.length < 1048576 ? (b.length / 1048576).toFixed(1) : (b.length / 1048576).toFixed(0);
+  const files = [];
+  for (const o of outputs) {
+    const sub = exp.folder ? "-" + exp.folder : "";
+    if (o.kind === "mod") {
+      const fname = o.name.replace(/\.hmod$/, "") + sub + "-" + v.horizon.slice(0, 7) + ".hmod";
+      downloadRow(box, "Mod", `${fname} \u00b7 ${mb(o.bytes)} MB \u00b7 for Horizon ${v.tag}`,
+        new Blob([o.bytes], { type: "application/octet-stream" }), fname);
+      files.push({ name: fname, bytes: o.bytes });
+    } else {
+      const fname = o.name.replace(/\.zip$/, "") + sub + ".zip";
+      const what = o.mode === "icons" ? "item icons" : "icons and textures";
+      downloadRow(box, "Java resource pack", `${fname} \u00b7 ${mb(o.bytes)} MB \u00b7 ${what}; put it in your instance's resourcepacks folder`,
+        new Blob([o.bytes], { type: "application/zip" }), fname);
+      files.push({ name: fname, bytes: o.bytes });
+    }
+  }
+  if (files.length > 1) {
+    const zip = storedZip(files);
+    const fname = "Actions-and-Stuff-for-Horizon" + (exp.folder ? "-" + exp.folder : "") + "-" + v.horizon.slice(0, 7) + ".zip";
+    downloadRow(box, "Everything", `${fname} \u00b7 ${(zip.size / 1048576).toFixed(0)} MB \u00b7 the mod and the resource pack in one zip`, zip, fname, "Download all");
+  }
+  $("done-sub").textContent = check && check.tested
+    ? `Built from Actions & Stuff ${check.release}, a tested version.`
+    : "Built from a version of Actions & Stuff that hasn't been tested with this port.";
+  $("warnings").hidden = !warnings.length;
+  $("warnings").textContent = warnings.length ? "Note: " + warnings.join(" ") : "";
+  $("done-title").textContent = files.length > 1 ? "Your mod and resource pack are ready"
+    : outputs[0] && outputs[0].kind === "rp" ? "Your resource pack is ready" : "Your mod is ready";
+  show("s-done");
+}
+
+function fail(text) {
+  clearInterval(timer);
+  const err = logText.split("\n").reverse().find((l) => /^(error:|::error::)/.test(l));
+  $("reason").textContent = (err ? err.replace(/^(error:|::error::)\s*/, "") : text).replace(/^./, (c) => c.toUpperCase());
+  $("log2").textContent = logText || text;
+  // A crashed worker can't be reused: start a fresh one next time.
+  if (!err && worker) { worker.terminate(); worker = null; }
+  show("s-failed");
+}
+
+function reset() { file = null; check = null; $("file").value = ""; show("s-drop"); }
+
+// ---- Wiring
+$("file").addEventListener("change", (e) => takeFile(e.target.files[0]));
+const slot = $("slot");
+slot.addEventListener("dragover", (e) => { e.preventDefault(); slot.classList.add("over"); });
+slot.addEventListener("dragleave", () => slot.classList.remove("over"));
+// Dropping anywhere on the page works while the drop step is showing.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault(); slot.classList.remove("over");
+  if (!$("s-drop").hidden && e.dataTransfer.files[0]) takeFile(e.dataTransfer.files[0]);
+});
+$("change").addEventListener("click", reset);
+$("again").addEventListener("click", reset);
+$("retry").addEventListener("click", () => { if (file && check && check.ok) show("s-options"); else reset(); });
+$("go").addEventListener("click", build);
+$("horizon").addEventListener("change", updateVersionHint);
+$("experiences").addEventListener("change", updateStyle);
+$("out-mod").addEventListener("change", refreshGo);
+$("out-rp").addEventListener("change", refreshGo);
+window.addEventListener("beforeunload", (e) => { if (!$("s-work").hidden) e.preventDefault(); });
+
+// Install steps: name the chosen version the way the launcher does ("Dec 24 update", ee172b7).
+// The version picker rewrites .vname on every change, so follow that.
+function updateInstallVersion() {
+  const v = currentVersion();
+  const day = new Date(v.date + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  const code = v.horizon.slice(0, 7);
+  for (const el of document.querySelectorAll(".vlaunch")) el.textContent = day + " update";
+  document.querySelector(".vcode").textContent = ` (Minecraft ${v.game}, code ${code})`;
+  document.querySelector(".vexample").textContent = code === "ee172b7"
+    ? "Pick the version you built for, not Latest."
+    : `Example. For your build, pick ${day} update (${code}) instead.`;
+}
+new MutationObserver(updateInstallVersion).observe(document.querySelector(".vname"), { childList: true });
+
+// The tab of the section in view is lit.
+const tabs = [...document.querySelectorAll(".top a")];
+const spy = new IntersectionObserver((items) => {
+  for (const it of items) if (it.isIntersecting) for (const t of tabs) t.classList.toggle("on", t.getAttribute("href") === "#" + it.target.id);
+}, { rootMargin: "-45% 0px -50% 0px" });
+for (const id of ["build", "install", "about"]) spy.observe($(id));
+
+(async () => {
+  if (isPhone()) { show("s-nodesk"); return; }
+  if (navigator.deviceMemory && navigator.deviceMemory < 4) $("memwarn").hidden = false;
+  [rules, versions] = await Promise.all([
+    fetch("pack_rules.json", { cache: "no-cache" }).then((r) => r.json()),
+    fetch("versions.json", { cache: "no-cache" }).then((r) => r.json()),
+  ]);
+  fillVersions();
+})();
+</script>
+</body>
+</html>

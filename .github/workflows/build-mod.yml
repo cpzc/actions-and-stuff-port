@@ -1,0 +1,113 @@
+# Builds the mod from YOUR OWN Actions & Stuff .mcpack.
+#
+# How to use it (in your own PRIVATE copy of this repository):
+#   1. Releases -> "Draft a new release" -> type any tag (e.g. "my-build") ->
+#      drag your .mcpack into the box -> "Publish release".
+#   2. Wait about 5 minutes. The finished .hmod is added to that same release.
+# To build again (another subpack, or after updating the repository): Actions ->
+# "Build mod from my .mcpack" -> "Run workflow".
+#
+# The pack belongs to Oreville Studios. Releases of a public repository are public,
+# so this workflow refuses to run in a public repository.
+name: Build mod from my .mcpack
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      subpack:
+        description: "Which subpack to build"
+        type: choice
+        default: "SP2"
+        options:
+          - "SP2"   # Full Experience
+          - "SP1"   # Vanilla Experience
+          - "SP0"   # Custom Experience
+      release:
+        description: "Release tag that holds your .mcpack (leave empty for the newest one)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-mod-${{ github.event.release.tag_name || inputs.release || 'latest' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check that this repository is private
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error title=This repository is public::Your .mcpack and the built mod would be visible to everyone. Make your copy private (Settings -> General -> Danger Zone -> Change visibility), delete the release with the .mcpack, then try again."
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - name: Find your .mcpack
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release }}
+        run: |
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then
+            # The newest release that has a .mcpack (or .mcaddon / .zip) attached.
+            tag=$(gh release list --limit 50 --json tagName --jq '.[].tagName' | while read -r t; do
+              if gh release view "$t" --json assets --jq '.assets[].name' | grep -qiE '\.(mcpack|mcaddon|zip)$'; then
+                echo "$t"; break
+              fi
+            done)
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error title=No .mcpack found::Create a release and attach your Actions & Stuff .mcpack to it (Releases -> Draft a new release)."
+            exit 1
+          fi
+          mkdir -p input
+          gh release download "$tag" --dir input --pattern '*.mcpack' --pattern '*.mcaddon' --pattern '*.zip' --clobber || true
+          file=$(find input -maxdepth 1 -type f | head -n 1)
+          if [ -z "$file" ]; then
+            echo "::error title=No .mcpack found::Release '$tag' has no .mcpack attached. Edit the release, add your .mcpack, then run this workflow again from the Actions tab."
+            exit 1
+          fi
+          echo "Building from $file (release $tag)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet pillow
+
+      - name: Build the mod
+        id: build
+        env:
+          PACK_FILE: ${{ steps.find.outputs.file }}
+          # Empty on a release: the script then takes the pack's last subpack (A&S: Full Experience).
+          SUBPACK: ${{ inputs.subpack }}
+        run: .venv/bin/python -I tools/build_from_mcpack.py "$PACK_FILE" --subpack "$SUBPACK"
+
+      - name: Add the .hmod to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.find.outputs.tag }}
+          HMOD: ${{ steps.build.outputs.hmod }}
+          SUBPACK: ${{ steps.build.outputs.subpack }}
+        run: |
+          out="dist/actions_and_stuff-${SUBPACK:-nosub}.hmod"
+          cp "$HMOD" "$out"
+          gh release upload "$TAG" "$out" --clobber
+          {
+            echo "## Your mod is ready"
+            echo ""
+            echo "Download **$(basename "$out")** from the release [$TAG](${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG),"
+            echo "then add it to the Horizon launcher (native mods enabled)."
+          } >> "$GITHUB_STEP_SUMMARY"

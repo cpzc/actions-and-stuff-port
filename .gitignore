@@ -1,0 +1,55 @@
+# Build output
+target/
+dist/
+*.hmod
+build-work/
+_site/
+
+# Your own pack: never commit it (upload it to a release of your private copy instead)
+*.mcpack
+*.mcaddon
+
+# Horizon SDK (downloaded by the build)
+.horizon/
+
+# Generated from the pack by tools/bundle_pack.py
+horizon-mod/assets/
+
+# Third-party pack content (Actions & Stuff, Oreville Studios) - not redistributed
+pack-extracted/
+# The Java resource pack built from A&S (tools/build_resource_pack.py makes it): textures, not ours to share
+resource-pack/pack/
+resource-pack/*.zip
+
+# Test screenshots and run logs
+shots/
+build.txt
+bundle.txt
+package.txt
+
+# Scratch backups
+*.bak
+*.new
+tools/engine_src_bak_*/
+
+# Browser-test leftovers
+.playwright-mcp/
+
+# Local working notes, one-off test scripts and design mockups (not published)
+local/
+
+# Python caches
+__pycache__/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+keys/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

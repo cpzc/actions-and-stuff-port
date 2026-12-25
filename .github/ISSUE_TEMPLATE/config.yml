@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Install help
+    url: https://cpzc.github.io/actions-and-stuff-port/#install
+    about: How to install the mod in the Horizon launcher. Check this first if the game starts but nothing looks different.
+  - name: Build guide and common problems
+    url: https://github.com/cpzc/actions-and-stuff-port/blob/main/docs/BUILD_YOUR_OWN.md
+    about: What the build page's messages mean, and other ways to build the mod.

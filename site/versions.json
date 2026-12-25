@@ -1,0 +1,78 @@
+{
+  "_about": "Horizon builds the page can target. status: tested (checked in game), compiles (the mod compiles against it, not tried in game). compiles: false on a tested entry means the mod no longer compiles against it; the page hides it. default: the newest tested entry, or, if there is none, the newest Horizon release that is not a pre-release. The build writes horizon and mixins into the mod's horizon-mod.toml. Refreshed daily by .github/workflows/horizon-versions.yml (tools/refresh_versions.py); entries marked tested are set by hand.",
+  "default": "nightly-2026-12-24-ee172b7",
+  "versions": [
+    {
+      "tag": "nightly-2026-12-25-0342a42",
+      "date": "2026-12-25",
+      "game": "26.4.1",
+      "horizon": "0342a42bd8279d6d5ba4b06ef6f3271b797f5667",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": true,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-24-ee172b7",
+      "date": "2026-12-24",
+      "game": "26.4.1",
+      "horizon": "ee172b7b26ebc080a62d0914363e5e3c4de68c84",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": true,
+      "status": "tested"
+    },
+    {
+      "tag": "nightly-2026-12-23-fe2aeab",
+      "date": "2026-12-23",
+      "game": "26.4.1",
+      "horizon": "fe2aeab55844548807f4d4569ef6d4eae54906b1",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-23-4d72ee1",
+      "date": "2026-12-23",
+      "game": "26.4.1",
+      "horizon": "4d72ee15124290ff73153c4e6ae696e730b69484",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-20-c666da0",
+      "date": "2026-12-20",
+      "game": "26.3",
+      "horizon": "c666da0ce8ba97d5542e9d321d40f9df10455e29",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-13-7ec3f5b",
+      "date": "2026-12-13",
+      "game": "26.3",
+      "horizon": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
+      "mixins": "e59da9094f0c2fdda6c627fe9eff22dec6a906f0",
+      "release": true,
+      "status": "tested"
+    },
+    {
+      "tag": "nightly-2026-12-06-11cd443",
+      "date": "2026-12-06",
+      "game": "26.3",
+      "horizon": "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be",
+      "mixins": "e59da9094f0c2fdda6c627fe9eff22dec6a906f0",
+      "release": false,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-03-8c40222",
+      "date": "2026-12-03",
+      "game": "26.3",
+      "horizon": "8c402229c92778294e2a729623355f8427372a3c",
+      "mixins": "e59da9094f0c2fdda6c627fe9eff22dec6a906f0",
+      "release": false,
+      "status": "compiles"
+    }
+  ]
+}
