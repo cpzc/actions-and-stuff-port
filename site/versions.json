@@ -3,12 +3,39 @@
   "default": "nightly-2026-12-24-ee172b7",
   "versions": [
     {
+      "tag": "nightly-2026-12-28-0ee5716",
+      "date": "2026-12-28",
+      "game": "26.4.1",
+      "horizon": "0ee5716f88bfaa425dfff7755b64244b5e99f17d",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": true,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-27-32847fd",
+      "date": "2026-12-27",
+      "game": "26.4.1",
+      "horizon": "32847fd831fbc510add5a2596e3350a8df2d0790",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-27-050b304",
+      "date": "2026-12-27",
+      "game": "26.4.1",
+      "horizon": "050b30414bdb49c022cc73e0bcdee6af25f6ea6a",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
       "tag": "nightly-2026-12-25-0342a42",
       "date": "2026-12-25",
       "game": "26.4.1",
       "horizon": "0342a42bd8279d6d5ba4b06ef6f3271b797f5667",
       "mixins": "4b21053b491513f3991272cca1898e39889de06c",
-      "release": true,
+      "release": false,
       "status": "compiles"
     },
     {
