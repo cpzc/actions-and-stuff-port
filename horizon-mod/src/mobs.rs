@@ -240,8 +240,11 @@ struct MobView {
     /// Draws since the last animation update, and the time they spanned.
     skipped: u32,
     skipped_dt: f64,
-    /// A creeper's swell, run on smoothly between the server's reads (every half second).
+    /// A creeper's swell: the game's own, else run on smoothly between the server's reads (every
+    /// half second).
     swell: f64,
+    /// Whether it grows (1) or shrinks (-1).
+    swell_dir: f64,
     /// The block it was last seen in and that block's biome.
     biome: Option<([i32; 3], Option<std::sync::Arc<crate::Biome>>)>,
     /// Its body yaw at the last animation update, and its smoothed turn (degrees a second).
@@ -442,9 +445,10 @@ static LOD_OFF: std::sync::LazyLock<std::sync::atomic::AtomicBool> =
 /// When the integrated server last ticked: none on a remote server.
 static LAST_SERVER_TICK: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Mobs with one look and no gear, saddle or fuse the client can't see: these can be the pack's
-/// on a server that tells the client nothing more, too.
-const PLAIN: [&str; 20] = [
+/// Mobs with one look and no gear or saddle the client can't see: these can be the pack's on a
+/// server that tells the client nothing more, too. (Of a creeper it can't see the charge.)
+const PLAIN: [&str; 21] = [
+    "minecraft:creeper",
     "minecraft:spider", "minecraft:cave_spider", "minecraft:silverfish", "minecraft:endermite", "minecraft:blaze",
     "minecraft:witch", "minecraft:evoker", "minecraft:ravager", "minecraft:iron_golem", "minecraft:polar_bear",
     "minecraft:hoglin", "minecraft:zoglin", "minecraft:squid", "minecraft:glow_squid", "minecraft:dolphin",
@@ -1414,7 +1418,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                     }
                 }
             }
-            mobs.views.insert(e.id, MobView { tape: None, kind: e.kind.to_string(), runner, last: Instant::now(), seen: now, pivots, cache: None, riders: Default::default(), skipped: 0, skipped_dt: 0.0, swell: 0.0, biome: None, yaw: (f64::NAN, 0.0), p_cur: [f64::NAN; 3], armor: Default::default(), held: Default::default(), ground: None, body_x: 0.0, hurt: (0.0, 0.0), swung: false, rise: 0.0, swim: Default::default(), flight: Default::default() });
+            mobs.views.insert(e.id, MobView { tape: None, kind: e.kind.to_string(), runner, last: Instant::now(), seen: now, pivots, cache: None, riders: Default::default(), skipped: 0, skipped_dt: 0.0, swell: 0.0, swell_dir: 0.0, biome: None, yaw: (f64::NAN, 0.0), p_cur: [f64::NAN; 3], armor: Default::default(), held: Default::default(), ground: None, body_x: 0.0, hurt: (0.0, 0.0), swung: false, rise: 0.0, swim: Default::default(), flight: Default::default() });
             // The server reads a new mob on its next tick, not after the next sweep.
             {
                 let mut w = WANTED.lock().unwrap();
@@ -1462,7 +1466,14 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
     // Where the game draws the body, a teleport's slide too: the glass shells drawn apart from it
     // must not run ahead.
     let p_lerp = ent.and_then(|x| x.position_at(host, e.partial)).unwrap_or(mh.pos);
-    if let Some(dir) = mh.synced("swelling_dir").map(|v| v.num()) {
+    if let Some(now) = ent.filter(|_| e.kind == "minecraft:creeper").and_then(|x| x.creeper_swelling(host, e.partial)) {
+        // The game's own fuse, on any server.
+        let now = (now as f64).clamp(0.0, 1.0);
+        let dir = if now > view.swell { 1.0 } else if now < view.swell { -1.0 } else if now > 0.0 { view.swell_dir } else { 0.0 };
+        view.swell = now;
+        view.swell_dir = dir;
+        mh.swell = Some(now);
+    } else if let Some(dir) = mh.synced("swelling_dir").map(|v| v.num()) {
         // One fuse tick a game tick (a 30-tick fuse), held within the half second the
         // server's last read can lag.
         let target = mh.synced("swell_amount").map(|v| v.num()).unwrap_or(0.0);
@@ -1549,6 +1560,9 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         view.hurt.0 = e.hurt_time as f64;
         mh.hurt_dir = view.hurt.1;
         mh.signals = heard_states(e.id, e.kind);
+        if e.kind == "minecraft:creeper" && mh.swell.is_some() {
+            mh.signals.push(("swelling_dir", Value::Num(view.swell_dir)));
+        }
         if let Some(t) = mh.synced("invulnerable_ticks").map(|v| v.num()) {
             mh.signals.push(("invulnerable_ticks", Value::Num((t - mh.since_read() * 20.0).max(0.0).ceil())));
         }
