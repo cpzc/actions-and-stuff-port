@@ -573,7 +573,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn mod_api::WorldDrawContext) {
         let far = to.iter().map(|n| n * n).sum::<f64>();
         let behind = far > 25.0 && (0..3).map(|i| to[i] * ahead[i]).sum::<f64>() < -4.0;
         let stand = kind.java == "armor_stand";
-        let hidden = e.is_invisible(host);
+        let hidden = mobs::hidden(host, e);
         if far > 128.0 * 128.0 || behind || (hidden == Some(true) && !stand) {
             continue;
         }

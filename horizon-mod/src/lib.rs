@@ -2538,6 +2538,11 @@ fn gear(host: &dyn ClientHost) -> Gear {
     }
 }
 
+/// Whether a stack is a loaded crossbow.
+pub(crate) fn is_loaded(st: &mod_api::ItemStack) -> bool {
+    st.components().is_some_and(|c| c.as_nbt().keys().any(|k| k.0.iter().copied().eq("minecraft:charged_projectiles".encode_utf16())))
+}
+
 /// The local player's main- and off-hand item ids, whether each is enchanted and whether each
 /// is a loaded crossbow.
 fn hands(worn: &Gear) -> ([String; 2], [bool; 2], [bool; 2]) {
@@ -3380,8 +3385,8 @@ fn read_moves(host: &dyn ClientHost, loaded: &mut Loaded, t: f64, dt: f64, held:
         }
         mv.crawling = mv.swimming && !mv.in_water;
         mv.jumping = l.is_jumping(host).unwrap_or(false);
-        // `is_invisible` answers only on the server; the client has its own player's effects.
-        mv.invisible = e.is_invisible(host).unwrap_or_else(|| {
+        // The client isn't sent its own player's flag, but has its effects.
+        mv.invisible = mobs::hidden(host, e).unwrap_or_else(|| {
             mod_api::LivingRef::new(e).effects(host).unwrap_or_default().iter().any(|f| f.id.id(host).to_string() == "minecraft:invisibility")
         });
         mv.under_water = e.is_under_water(host).unwrap_or(false);

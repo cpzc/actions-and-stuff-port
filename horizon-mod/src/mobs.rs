@@ -455,14 +455,43 @@ const PLAIN: [&str; 21] = [
     "minecraft:cod", "minecraft:tadpole", "minecraft:sniffer", "minecraft:warden", "minecraft:breeze",
 ];
 
+/// Mobs with one look but for the gear any server tells its clients of (`told`). What such a
+/// server keeps to itself they do without: a skeleton doesn't aim before it shoots.
+const GEARED: [&str; 14] = [
+    "minecraft:zombie", "minecraft:husk", "minecraft:drowned", "minecraft:skeleton", "minecraft:stray",
+    "minecraft:bogged", "minecraft:parched", "minecraft:wither_skeleton", "minecraft:pillager", "minecraft:vindicator",
+    "minecraft:illusioner", "minecraft:piglin", "minecraft:piglin_brute", "minecraft:zombified_piglin",
+];
+
+/// The gear of a mob on a server elsewhere, as `from_nbt` would name it.
+fn told_gear(host: &dyn ClientHost, e: mod_api::EntityRef) -> Option<std::sync::Arc<Synced>> {
+    let gear = told(host, e)?;
+    let mut s: Synced = HashMap::new();
+    for (key, st) in ["head", "chest", "legs", "feet", "mainhand", "offhand"].into_iter().zip(&gear) {
+        if let Some(st) = st {
+            s.insert(key, Value::str(crate::item_id(st).as_str()));
+        }
+    }
+    if gear[4].as_ref().is_some_and(crate::is_loaded) {
+        s.insert("item_is_charged", Value::Num(1.0));
+    }
+    Some(std::sync::Arc::new(s))
+}
+
+/// Whether an entity is invisible. `is_invisible` answers only on the server; a client has the
+/// flag any server sends it.
+pub(crate) fn hidden(host: &dyn ClientHost, e: mod_api::EntityRef) -> Option<bool> {
+    e.is_invisible(host).or_else(|| host.client_entity_flags(e).map(|f| f.invisible))
+}
+
 /// Whether A&S draws this mob: any while the integrated server ticks (singleplayer, or hosting a
 /// LAN world), whose data gives the variants, professions, saddles and collars. On a remote
-/// server most mobs would wear their default look, so only the `PLAIN` ones are drawn there. A
+/// server most mobs would wear their default look, so only the `PLAIN` and `GEARED` ones are drawn there. A
 /// paused game stops the integrated server, so the last answer holds while paused. `ANS_MOBS=0`:
 /// never.
 fn mobs_on(host: &dyn ClientHost, e: &mod_api::MobRender<'_>) -> bool {
     // An invisible mob must stay so, also when the client can't tell.
-    let plain = || PLAIN.contains(&e.kind) && host.entity(e.id).and_then(|x| x.is_invisible(host)) == Some(false);
+    let plain = || (PLAIN.contains(&e.kind) || GEARED.contains(&e.kind)) && host.entity(e.id).and_then(|x| hidden(host, x)) == Some(false);
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if *OFF.get_or_init(|| std::env::var("ANS_MOBS").is_ok_and(|v| v == "0")) {
@@ -1358,6 +1387,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         mobs.server_seen = true;
         debug("mobs: server data arrives");
     }
+    let synced = synced.or_else(|| ent.filter(|_| GEARED.contains(&e.kind)).and_then(|x| told_gear(host, x)));
     let cam = host.camera();
     let time = host.clock();
     // What the client cannot read for another entity, the server read (`derive_state`).
@@ -1379,7 +1409,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
         in_lava: false,
         under_water: false,
         on_fire: get(&|x| x.is_on_fire(host)) || sv("sv_on_fire"),
-        invisible: get(&|x| x.is_invisible(host)) || sv("sv_invisible"),
+        invisible: get(&|x| hidden(host, x)) || sv("sv_invisible"),
         crouching: false,
         sprinting: false,
         pose: ent.and_then(|x| x.pose(host)).or(sv_pose).unwrap_or("standing"),
@@ -1882,7 +1912,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
     let own_block = short_kind == "sulfur_cube" && view.runner.var("hmhixl").num() != 0.0;
     let owner_id: &str = id;
     if total > 0 && !own_block && !replay {
-        let server = worn(e.id).unwrap_or_default();
+        let server = worn(e.id).or_else(|| ent.and_then(|x| told(host, x))).unwrap_or_default();
         for (slot, left) in [("mainhand", false), ("offhand", true)] {
             let mut id = mh.held(Some(&Value::str(slot)));
             if id.is_empty() && short_kind == "fox" && mh.synced.is_none() {
@@ -3083,6 +3113,10 @@ fn ids_wanted() -> usize {
 
 /// `server_tick` (integrated server): reads the drawn mobs' NBT every 10 ticks, a new one at once.
 pub fn server_tick(host: &mut dyn mod_api::ServerHost) {
+    // `ANS_REMOTE=1`: a world of one's own drawn as if it were someone else's server.
+    if crate::env_set("ANS_REMOTE") {
+        return;
+    }
     *LAST_SERVER_TICK.lock().unwrap() = Some(Instant::now());
     static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
