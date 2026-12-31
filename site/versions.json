@@ -3,12 +3,30 @@
   "default": "nightly-2026-12-24-ee172b7",
   "versions": [
     {
+      "tag": "nightly-2026-12-31-b7fad5b",
+      "date": "2026-12-31",
+      "game": "26.4.1",
+      "horizon": "b7fad5b4222906033b3a3621924169e9256b1eee",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": true,
+      "status": "compiles"
+    },
+    {
+      "tag": "nightly-2026-12-30-66610a2",
+      "date": "2026-12-30",
+      "game": "26.4.1",
+      "horizon": "66610a21ef0f07dd79a9c333f58d96a10c3b4186",
+      "mixins": "4b21053b491513f3991272cca1898e39889de06c",
+      "release": false,
+      "status": "compiles"
+    },
+    {
       "tag": "nightly-2026-12-29-fbf1ec3",
       "date": "2026-12-29",
       "game": "26.4.1",
       "horizon": "fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6",
       "mixins": "4b21053b491513f3991272cca1898e39889de06c",
-      "release": true,
+      "release": false,
       "status": "compiles"
     },
     {
