@@ -27,7 +27,8 @@ Run locally (Windows, with the launcher's own Rust):
     --launcher "%LOCALAPPDATA%/Programs/Horizon Launcher/horizon-launcher.exe" \
     --cargo "%APPDATA%/horizon-launcher/rust/1.99.1-x86_64-pc-windows-gnu/bin/cargo.exe"
 Other options: --dry-run (print, do not write), --no-check (skip compiling; trusts the
-existing statuses), --work DIR (where SDKs and builds go; kept between runs).
+existing statuses), --work DIR (where SDKs and builds go; kept between runs;
+keep it short on Windows, the SDK has long paths).
 Exit code 0 always when the index could be read; the report says what changed.
 """
 from __future__ import annotations

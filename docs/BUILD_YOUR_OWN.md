@@ -20,7 +20,7 @@ What the resource pack changes is listed in [RESOURCE_PACK.md](RESOURCE_PACK.md)
 
 ## Install it in the Horizon launcher
 
-1. **Set the Horizon version.** Your instance must use the version you built for. In the launcher, open **Versions**, find it (for example **Dec 25 update**) and press **Install**. Then open your instance, press the pencil button and go to **Installation**. Choose **Nightly** and pick the same version under **Engine version**. The code below it, such as `0342a42`, is the last part of the version name on the build page. Press **Save**. Don't leave it on **Latest**: it moves to each new version, and the mod won't match any more.
+1. **Set the Horizon version.** Your instance must use the version you built for. In the launcher, open **Versions**, find it (for example **Dec 31 update**) and press **Install**. Then open your instance, press the pencil button and go to **Installation**. Choose **Nightly** and pick the same version under **Engine version**. The code below it, such as `b7fad5b`, is the last part of the version name on the build page. Press **Save**. Don't leave it on **Latest**: it moves to each new version, and the mod won't match any more.
 
    ![Instance settings in the launcher, with an update picked under Engine version (the picture shows an older one, Dec 24)](images/install-version.jpg)
 2. **Add the `.hmod`.** On your instance's page, press the folder button. Put the `.hmod` in the `horizon-native-mods` folder, not `horizon-mods`. If the folder isn't there, make it.
