@@ -5,7 +5,7 @@
 use crate::anim::{Animation, Comp, LoopMode};
 use crate::controller::Controller;
 use crate::molang::{equal, Env, FxMap, Host, Program, Value, Vars};
-use crate::pack::{EntityDef, Pack};
+use crate::pack::{EntityDef, Pack, Play};
 use crate::pose::Pose;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,6 +18,8 @@ struct AnimState {
     finished: bool,
     /// A looping animation's `loop_delay` still to wait at its end (a blink's pause).
     loop_wait: f64,
+    /// Marks what this play of the animation started (`Fired::tag`).
+    tag: u64,
 }
 
 #[derive(Default, Clone)]
@@ -25,15 +27,72 @@ struct CtrlState {
     entered: bool,
     state: usize,
     state_time: f64,
+    /// Marks what this stay in the state started (`Fired::tag`).
+    tag: u64,
     children: FxMap<String, Slot>,
-    /// The state being faded out: (index, its slots, elapsed, length).
-    fade: Option<(usize, FxMap<String, Slot>, f64, f64)>,
+    /// The states being faded out, the oldest first.
+    fades: Vec<Fade>,
+}
+
+/// A state that was left and still shows while its `blend_transition` runs.
+#[derive(Clone)]
+struct Fade {
+    state: usize,
+    slots: FxMap<String, Slot>,
+    elapsed: f64,
+    length: f64,
 }
 
 #[derive(Clone)]
 enum Slot {
     Anim(AnimState),
     Ctrl(Box<CtrlState>),
+}
+
+/// How many states one controller fades out at a time.
+const MAX_FADES: usize = 4;
+
+/// A new mark for an animation or state that starts effects.
+fn new_tag() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The queries that only compare their arguments.
+pub fn compare(name: &str, args: &[Value]) -> Option<Value> {
+    Some(match name {
+        "any" => Value::bool(args.len() > 1 && args[1..].iter().any(|a| equal(&args[0], a))),
+        "all" => Value::bool(args.len() > 1 && args[1..].iter().all(|a| equal(&args[0], a))),
+        "in_range" => {
+            let v = args.first().map(|a| a.num()).unwrap_or(0.0);
+            let lo = args.get(1).map(|a| a.num()).unwrap_or(0.0);
+            let hi = args.get(2).map(|a| a.num()).unwrap_or(0.0);
+            Value::bool(v >= lo && v <= hi)
+        }
+        "approx_eq" => Value::bool(args.len() > 1 && args[1..].iter().all(|a| (a.num() - args[0].num()).abs() < 1e-6)),
+        _ => return None,
+    })
+}
+
+thread_local! {
+    /// The game's answers to the queries with fixed arguments (`Ask::id`), each with the pass it
+    /// was given in. Nothing the game answers from changes within a pass, and A&S's player asks
+    /// the same few over and over: `q.is_in_ui` 171 times a frame.
+    static ANSWERS: std::cell::RefCell<Vec<(u64, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A new pass: one run of an entity's scripts, or of its render controllers.
+fn new_pass() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The queries `Layer` answers itself: they change while the scripts run.
+fn own_query(name: &str) -> bool {
+    matches!(
+        name,
+        "anim_time" | "delta_time" | "life_time" | "state_time" | "any_animation_finished" | "all_animations_finished" | "bone_orientation_trs"
+    )
 }
 
 /// The queries the runtime answers itself, before the game.
@@ -52,6 +111,19 @@ struct Layer<'a> {
     /// frame too).
     last: &'a Pose,
     trs_mats: &'a mut TrsMats,
+    /// Which answers in `ANSWERS` still hold; 0: none are kept.
+    pass: u64,
+}
+
+/// Locator `name`'s frame in model pixels for `pose`, looked up in the drawn geometries first,
+/// then in the entity's others.
+pub fn locate(pack: &Pack, def: &EntityDef, pose: &Pose, drawn: &[&str], name: &str) -> Option<crate::geo::Mat4> {
+    let mut ids: Vec<&str> = drawn.to_vec();
+    let mut rest: Vec<(&String, &String)> = def.geometry.iter().collect();
+    rest.sort_by_key(|(short, _)| (short.as_str() != "default", short.as_str()));
+    ids.extend(rest.iter().map(|(_, id)| id.as_str()));
+    let geo = ids.iter().filter_map(|id| pack.geometries.get(*id)).find(|g| g.locators.contains_key(name))?;
+    geo.locator(&geo.bone_matrices(pose), name)
 }
 
 /// A bone's transform in entity space as Bedrock's `q.bone_orientation_trs` gives it:
@@ -110,6 +182,25 @@ fn bone_trs_cached(pack: &Pack, def: &EntityDef, pose: &Pose, bone: &str, cache:
 }
 
 impl Host for Layer<'_> {
+    fn ask(&mut self, name: &str, args: &[Value], id: u32) -> Option<Value> {
+        let (id, pass) = (id as usize, self.pass);
+        if pass == 0 {
+            return self.query(name, args);
+        }
+        if let Some(v) = ANSWERS.with_borrow(|a| a.get(id).filter(|(p, _)| *p == pass).map(|(_, v)| v.clone())) {
+            return Some(v);
+        }
+        let v = self.query(name, args)?;
+        if !own_query(name) {
+            ANSWERS.with_borrow_mut(|a| {
+                if a.len() <= id {
+                    a.resize(id + 1, (0, Value::ZERO));
+                }
+                a[id] = (pass, v.clone());
+            });
+        }
+        Some(v)
+    }
     fn query(&mut self, name: &str, args: &[Value]) -> Option<Value> {
         Some(match name {
             "anim_time" => Value::Num(self.anim_time),
@@ -118,14 +209,7 @@ impl Host for Layer<'_> {
             "state_time" => Value::Num(self.state_time),
             "any_animation_finished" => Value::bool(self.any_finished),
             "all_animations_finished" => Value::bool(self.all_finished),
-            "any" => Value::bool(args.len() > 1 && args[1..].iter().any(|a| equal(&args[0], a))),
-            "all" => Value::bool(args.len() > 1 && args[1..].iter().all(|a| equal(&args[0], a))),
-            "in_range" => {
-                let v = args.first().map(|a| a.num()).unwrap_or(0.0);
-                let lo = args.get(1).map(|a| a.num()).unwrap_or(0.0);
-                let hi = args.get(2).map(|a| a.num()).unwrap_or(0.0);
-                Value::bool(v >= lo && v <= hi)
-            }
+            "any" | "all" | "in_range" | "approx_eq" => return compare(name, args),
             "bone_orientation_trs" => {
                 let bone = args.first().and_then(|a| a.as_str()).unwrap_or("");
                 match bone_trs_cached(self.pack, self.def, self.last, bone, self.trs_mats) {
@@ -133,9 +217,6 @@ impl Host for Layer<'_> {
                     None => Value::ZERO,
                 }
             }
-            "approx_eq" => Value::bool(
-                args.len() > 1 && args[1..].iter().all(|a| (a.num() - args[0].num()).abs() < 1e-6),
-            ),
             _ => match self.inner.query(name, args) {
                 Some(v) => v,
                 None => {
@@ -179,15 +260,25 @@ struct Frame<'a> {
     last: &'a Pose,
     trs_mats: &'a mut TrsMats,
     fired: &'a mut Vec<Fired>,
+    alive: &'a mut Vec<u64>,
+    /// `Layer::pass`.
+    pass: u64,
 }
 
 /// A sound or particle an animation reached this frame, resolved to its full id.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Fired {
     pub sound: bool,
     /// `oreville_ans:cuagqk_2d`.
     pub id: String,
     pub locator: Option<String>,
+    /// The animation or controller state it belongs to (`Runner::alive`).
+    pub tag: u64,
+    /// `bind_to_actor`.
+    pub bind: bool,
+    /// A particle's starting variables: the entity's own that it mentions, then what
+    /// `pre_effect_script` set.
+    pub vars: Vars,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +306,7 @@ impl Frame<'_> {
             def: self.def,
             last: self.last,
             trs_mats: &mut *self.trs_mats,
+            pass: self.pass,
         };
         let mut env = Env { vars: &mut *self.vars, temps: &mut *self.temps, host: &mut layer, this: t.this };
         p.eval(&mut env)
@@ -229,8 +321,7 @@ impl Frame<'_> {
 
     /// Plays the entry `short` (an animation or controller) into `pose`.
     fn entry(&mut self, short: &str, weight: f64, slots: &mut FxMap<String, Slot>, pose: &mut Pose, t: Times) {
-        let def = self.def;
-        let Some(full) = def.animations.get(short) else {
+        let Some(play) = self.pack.play(self.def, short) else {
             self.missing.insert(format!("(short name) {short}"));
             return;
         };
@@ -241,45 +332,67 @@ impl Frame<'_> {
             }
             return;
         }
-        if let Some(anim) = self.pack.animations.get(full).cloned() {
-            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("trace anim {full} w {weight:.2}");
-            }
+        fn slot<'s>(slots: &'s mut FxMap<String, Slot>, short: &str, new: fn() -> Slot) -> &'s mut Slot {
             if !slots.contains_key(short) {
-                slots.insert(short.to_string(), Slot::Anim(AnimState::default()));
+                slots.insert(short.to_string(), new());
             }
-            if let Some(Slot::Anim(st)) = slots.get_mut(short) {
-                self.animation(&anim, st, weight, pose, t);
+            slots.get_mut(short).unwrap()
+        }
+        match play {
+            Play::Anim(anim) => {
+                if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("trace anim {} w {weight:.2}", anim.id);
+                }
+                if let Slot::Anim(st) = slot(slots, short, || Slot::Anim(AnimState::default())) {
+                    self.animation(anim, st, weight, pose, t);
+                }
             }
-        } else if let Some(ctl) = self.pack.controllers.get(full).cloned() {
-            if self.depth > 16 {
-                return;
+            Play::Ctrl(ctl) => {
+                if self.depth > 16 {
+                    return;
+                }
+                if let Slot::Ctrl(st) = slot(slots, short, || Slot::Ctrl(Box::default())) {
+                    self.depth += 1;
+                    self.controller(ctl, st, weight, pose, t);
+                    self.depth -= 1;
+                }
             }
-            if !slots.contains_key(short) {
-                slots.insert(short.to_string(), Slot::Ctrl(Box::default()));
+            Play::Missing(full) => {
+                if !self.missing.contains(full) {
+                    self.missing.insert(full.clone());
+                }
             }
-            if let Some(Slot::Ctrl(st)) = slots.get_mut(short) {
-                self.depth += 1;
-                self.controller(&ctl, st, weight, pose, t);
-                self.depth -= 1;
-            }
-        } else {
-            self.missing.insert(full.clone());
         }
     }
 
-    fn fire(&mut self, e: &crate::anim::Effect) {
-        let map = if e.sound { &self.def.sound_effects } else { &self.def.particle_effects };
-        if let Some(id) = map.get(&e.effect) {
-            self.fired.push(Fired { sound: e.sound, id: id.clone(), locator: e.locator.clone() });
+    fn fire(&mut self, e: &crate::anim::Effect, tag: u64) {
+        let def = self.def;
+        let map = if e.sound { &def.sound_effects } else { &def.particle_effects };
+        let Some(id) = map.get(&e.effect) else { return };
+        let mut vars = Vars::default();
+        if !e.sound {
+            let none = Vec::new();
+            let own = self.pack.particles.get(id).map(|d| &d.mentions).unwrap_or(&none);
+            let pre = e.pre.as_ref().map(|p| &p.1).unwrap_or(&none);
+            for name in own.iter().chain(pre) {
+                if let Some(v) = self.vars.get(name) {
+                    vars.insert(name.clone(), v.clone());
+                }
+            }
+            if let Some((p, _)) = &e.pre {
+                let kept = std::mem::replace(self.vars, vars);
+                self.eval(p, Times::default());
+                vars = std::mem::replace(self.vars, kept);
+            }
         }
+        self.fired.push(Fired { sound: e.sound, id: id.clone(), locator: e.locator.clone(), tag, bind: e.bind, vars });
     }
 
-    fn timeline(&mut self, anim: &Animation, from: f64, to: f64, inclusive_from: bool) {
+    fn timeline(&mut self, anim: &Animation, tag: u64, from: f64, to: f64, inclusive_from: bool) {
         for (time, e) in &anim.effects {
             let hit = if inclusive_from { *time >= from && *time <= to } else { *time > from && *time <= to };
             if hit {
-                self.fire(e);
+                self.fire(e, tag);
             }
         }
         for (time, progs) in &anim.timeline {
@@ -294,24 +407,27 @@ impl Frame<'_> {
 
     fn animation(&mut self, anim: &Animation, st: &mut AnimState, weight: f64, pose: &mut Pose, outer: Times) {
         if !st.active {
-            *st = AnimState { active: true, ..AnimState::default() };
+            *st = AnimState { active: true, tag: new_tag(), ..AnimState::default() };
             if let Some(d) = &anim.start_delay {
                 st.delay_left = self.comp(d, outer);
             }
             if st.delay_left <= 0.0 {
-                self.timeline(anim, 0.0, 0.0, true);
+                self.timeline(anim, st.tag, 0.0, 0.0, true);
             }
         }
         if st.delay_left > 0.0 {
             st.delay_left -= self.dt;
             // The start's events wait for the delay, as the animation does.
             if st.delay_left <= 0.0 {
-                self.timeline(anim, 0.0, 0.0, true);
+                self.timeline(anim, st.tag, 0.0, 0.0, true);
             }
             return;
         }
         if st.finished && anim.loop_mode == LoopMode::Once {
             return;
+        }
+        if !anim.effects.is_empty() {
+            self.alive.push(st.tag);
         }
         if st.loop_wait > 0.0 {
             // Held on the last frame until the loop delay is over, then from the start.
@@ -319,7 +435,7 @@ impl Frame<'_> {
             if st.loop_wait <= 0.0 {
                 st.loop_wait = 0.0;
                 st.time = 0.0;
-                self.timeline(anim, 0.0, 0.0, true);
+                self.timeline(anim, st.tag, 0.0, 0.0, true);
             }
         }
         let prev = st.time;
@@ -335,7 +451,7 @@ impl Frame<'_> {
         let len = anim.length;
         match anim.loop_mode {
             LoopMode::Loop if len > 0.0 && next >= len && st.loop_wait <= 0.0 => {
-                self.timeline(anim, prev, len, false);
+                self.timeline(anim, st.tag, prev, len, false);
                 // Bedrock's `q.all_animations_finished` counts a looping animation once it has
                 // played through once; without this A&S's trident (`huqnch`, a 0.25 s pole flip)
                 // never reaches its steady hold and flicks the trident 4 times a second.
@@ -348,15 +464,15 @@ impl Frame<'_> {
                     st.loop_wait = wait;
                 } else {
                     next %= len;
-                    self.timeline(anim, 0.0, next, true);
+                    self.timeline(anim, st.tag, 0.0, next, true);
                 }
             }
             LoopMode::HoldOnLastFrame | LoopMode::Once if next >= len => {
-                self.timeline(anim, prev, len, false);
+                self.timeline(anim, st.tag, prev, len, false);
                 next = len;
                 st.finished = true;
             }
-            _ => self.timeline(anim, prev, next, false),
+            _ => self.timeline(anim, st.tag, prev, next, false),
         }
         st.time = next;
         // Waiting out `loop_delay`, the animation is not applied: a static blink (the breeze's
@@ -382,9 +498,11 @@ impl Frame<'_> {
             def: self.def,
             last: self.last,
             trs_mats: &mut *self.trs_mats,
+            pass: self.pass,
         };
         let mut env = Env { vars: &mut *self.vars, temps: &mut *self.temps, host: &mut layer, this: 0.0 };
-        anim.apply(next, w, &mut env, pose);
+        let (pack, def) = (self.pack, self.def);
+        anim.apply(next, w, &mut env, pose, &|bone| pack.rest(def, bone));
     }
 
     fn finished(slots: &FxMap<String, Slot>, names: &[(String, Option<Arc<Program>>)]) -> (bool, bool) {
@@ -417,12 +535,13 @@ impl Frame<'_> {
             st.entered = true;
             st.state = ctl.initial;
             st.state_time = 0.0;
+            st.tag = new_tag();
             st.children.clear();
             for p in &ctl.states[st.state].on_entry {
                 self.eval(p, outer);
             }
             for e in &ctl.states[st.state].effects {
-                self.fire(e);
+                self.fire(e, st.tag);
             }
         }
         let (any, all) = Self::finished(&st.children, &ctl.states[st.state].animations);
@@ -440,17 +559,28 @@ impl Frame<'_> {
             for p in &ctl.states[st.state].on_exit {
                 self.eval(p, t);
             }
-            let blend = ctl.states[next].blend_transition;
-            let old = std::mem::take(&mut st.children);
-            st.fade = (blend > 0.0).then(|| (st.state, old, 0.0, blend));
+            // Bedrock: `blend_transition` counts "when transitioning away from this state". A state
+            // without one is cut off, but what was still fading out behind it goes on fading.
+            let blend = ctl.states[st.state].blend_transition;
+            let slots = std::mem::take(&mut st.children);
+            if blend > 0.0 {
+                if st.fades.len() == MAX_FADES {
+                    st.fades.remove(0);
+                }
+                st.fades.push(Fade { state: st.state, slots, elapsed: 0.0, length: blend });
+            }
             st.state = next;
             st.state_time = 0.0;
+            st.tag = new_tag();
             for p in &ctl.states[next].on_entry {
                 self.eval(p, Times { state_time: 0.0, ..outer });
             }
             for e in &ctl.states[next].effects {
-                self.fire(e);
+                self.fire(e, st.tag);
             }
+        }
+        if !ctl.states[st.state].effects.is_empty() {
+            self.alive.push(st.tag);
         }
         st.state_time += self.dt;
         if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -458,36 +588,44 @@ impl Frame<'_> {
         }
         let (any, all) = Self::finished(&st.children, &ctl.states[st.state].animations);
         let t = Times { state_time: st.state_time, any_finished: any, all_finished: all, ..outer };
-        let fade_in = match &st.fade {
-            Some((_, _, el, len)) => (el / len).clamp(0.0, 1.0),
-            None => 1.0,
-        };
         let mut children = std::mem::take(&mut st.children);
-        if st.fade.is_some() && ctl.states[st.state].shortest {
-            // Both states run whole on copies of the pose so far, then the two results are
-            // blended with each rotation taking the short way round.
-            let (idx, mut slots, el, len) = st.fade.take().unwrap();
-            let mut a = pose.clone();
-            self.run_state(ctl, st.state, &mut children, weight, &mut a, t);
-            let mut b = pose.clone();
-            self.run_state(ctl, idx, &mut slots, weight, &mut b, t);
-            *pose = Pose::lerp_shortest(&a, &b, fade_in);
-            st.children = children;
-            let el = el + self.dt;
-            if el < len {
-                st.fade = Some((idx, slots, el, len));
+        let mut fades = std::mem::take(&mut st.fades);
+        let fade_in = |f: &Fade| ctl.states[f.state].fade_in(f.elapsed, f.length);
+        match fades.last_mut() {
+            None => self.run_state(ctl, st.state, &mut children, weight, pose, t),
+            Some(f) if ctl.states[f.state].shortest => {
+                // Both states run whole on copies of the pose so far, then the two results are
+                // blended with each rotation taking the short way round.
+                let shown = fade_in(f);
+                let mut a = pose.clone();
+                self.run_state(ctl, st.state, &mut children, weight, &mut a, t);
+                let mut b = pose.clone();
+                self.run_state(ctl, f.state, &mut f.slots, weight, &mut b, t);
+                *pose = Pose::lerp_shortest(&a, &b, shown);
             }
-            return;
+            Some(_) => {
+                // Each fade covers everything older than it.
+                let mut left = 1.0;
+                for i in (0..=fades.len()).rev() {
+                    let shown = if i == 0 { 1.0 } else { fade_in(&fades[i - 1]) };
+                    let w = weight * left * shown;
+                    match fades.get_mut(i) {
+                        Some(f) => self.run_state(ctl, f.state, &mut f.slots, w, pose, t),
+                        None => self.run_state(ctl, st.state, &mut children, w, pose, t),
+                    }
+                    left *= 1.0 - shown;
+                }
+            }
         }
-        self.run_state(ctl, st.state, &mut children, weight * fade_in, pose, t);
+        for f in &mut fades {
+            f.elapsed += self.dt;
+        }
+        // A finished fade hides everything older.
+        if let Some(i) = fades.iter().rposition(|f| f.elapsed >= f.length) {
+            fades.drain(..=i);
+        }
         st.children = children;
-        if let Some((idx, mut slots, el, len)) = st.fade.take() {
-            self.run_state(ctl, idx, &mut slots, weight * (1.0 - fade_in), pose, t);
-            let el = el + self.dt;
-            if el < len {
-                st.fade = Some((idx, slots, el, len));
-            }
-        }
+        st.fades = fades;
     }
 }
 
@@ -502,6 +640,9 @@ pub struct Draw {
     pub textures: Vec<String>,
     /// The same textures with their short names (`default`), for `texture_meshes`.
     pub named_textures: Vec<(String, String)>,
+    /// The entity's textures its `texture_meshes` are cut from but the controller doesn't paint
+    /// with (an outline: the item's shape in a plain colour).
+    pub shapes: Vec<(String, String)>,
     /// Bone pattern to material name, in order; the last match wins.
     pub materials: Vec<(String, String)>,
     /// Lowercase names of bones `part_visibility` hides (with their children's own cubes).
@@ -548,8 +689,12 @@ pub struct Runner {
     trs_mats: TrsMats,
     /// Sounds and particles reached since the last `take_fired`.
     fired: Vec<Fired>,
+    /// The tags of what played with effects in the last frame.
+    alive: Vec<u64>,
     /// Where an attachable sits in its wearer's frame (`set_entity_root`).
     entity_root: Option<crate::geo::Mat4>,
+    /// The pass `eval` belongs to (`Layer::pass`): `render`'s, else 0.
+    pass: u64,
 }
 
 impl Runner {
@@ -579,7 +724,9 @@ impl Runner {
             last_pose: Pose::default(),
             trs_mats: Vec::new(),
             fired: Vec::new(),
+            alive: Vec::new(),
             entity_root: None,
+            pass: 0,
         }
     }
 
@@ -588,12 +735,21 @@ impl Runner {
         std::mem::take(&mut self.fired)
     }
 
+    /// Every animation and state with effects that played in the last frame, by `Fired::tag`.
+    pub fn alive(&self) -> &[u64] {
+        &self.alive
+    }
+
     pub fn for_entity(pack: Arc<Pack>, identifier: &str) -> Option<Runner> {
         let def = pack.entities.get(identifier)?.clone();
         Some(Runner::new(pack, def))
     }
 
     /// The client entity or attachable this runner plays.
+    pub fn pack(&self) -> &Arc<Pack> {
+        &self.pack
+    }
+
     pub fn def(&self) -> &Arc<EntityDef> {
         &self.def
     }
@@ -607,9 +763,7 @@ impl Runner {
                 return;
             }
         }
-        let key = name.to_ascii_lowercase();
-        crate::molang::note_path(&key);
-        self.vars.insert(key, value.into());
+        self.vars.insert(name.to_ascii_lowercase(), value.into());
     }
 
     /// This entity's own variables, for an attachable's `parent_setup` to write into.
@@ -622,6 +776,7 @@ impl Runner {
     pub fn eval_setup(&mut self, vars: &mut Vars, host: &mut dyn Host) {
         let pack = self.pack.clone();
         let def = self.def.clone();
+        let pass = new_pass();
         for p in &def.parent_setup {
             let mut f = Frame {
                 pack: &pack,
@@ -637,6 +792,8 @@ impl Runner {
                 last: &self.last_pose,
                 trs_mats: &mut self.trs_mats,
                 fired: &mut self.fired,
+                alive: &mut self.alive,
+                pass,
             };
             f.eval(p, Times::default());
         }
@@ -673,13 +830,24 @@ impl Runner {
             last: &self.last_pose,
             trs_mats: &mut self.trs_mats,
             fired: &mut self.fired,
+            alive: &mut self.alive,
+            pass: self.pass,
         };
-        f.eval(p, Times { this, ..Times::default() })
+        // Outside an animation its clock runs from the entity's start (a skull's fading flash).
+        let anim_time = f.life_time;
+        f.eval(p, Times { this, anim_time, ..Times::default() })
     }
 
     /// What the entity draws this frame: each active render controller's geometry, texture
     /// and material per bone, and which bones show. Call after `frame`.
     pub fn render(&mut self, host: &mut dyn Host) -> Vec<Draw> {
+        self.pass = new_pass();
+        let out = self.render_pass(host);
+        self.pass = 0;
+        out
+    }
+
+    fn render_pass(&mut self, host: &mut dyn Host) -> Vec<Draw> {
         use crate::render::{matches, name_of, Pick};
         fn resolve(r: &mut Runner, host: &mut dyn Host, p: &Pick) -> Option<String> {
             match p {
@@ -727,9 +895,24 @@ impl Runner {
                 } else if short.starts_with("textures/") {
                     // A path the game set (`v.trim_path`, an armour trim pattern's texture).
                     named_textures.push((short.clone(), short));
+                } else if let (1, Some(path)) = (rc.textures.len(), def.textures.get("default")) {
+                    // A name the entity doesn't have (A&S's 3D arrow): Bedrock shows its first.
+                    named_textures.push(("default".to_string(), path.clone()));
                 }
             }
             let textures = named_textures.iter().map(|(_, p)| p.clone()).collect();
+            let mut shapes: Vec<(String, String)> = Vec::new();
+            if let Some(g) = pack.geometries.get(&geometry) {
+                for m in g.bones.iter().flat_map(|b| &b.texture_meshes) {
+                    let have = |l: &[(String, String)]| l.iter().any(|(s, _)| *s == m.texture);
+                    if have(&named_textures) || have(&shapes) {
+                        continue;
+                    }
+                    if let Some(path) = def.textures.get(&m.texture) {
+                        shapes.push((m.texture.clone(), path.clone()));
+                    }
+                }
+            }
             let materials = rc
                 .materials
                 .iter()
@@ -775,6 +958,7 @@ impl Runner {
                 geometry,
                 textures,
                 named_textures,
+                shapes,
                 materials,
                 hidden,
                 overlay,
@@ -808,8 +992,8 @@ impl Runner {
             for k in keys {
                 if let Some(Slot::Ctrl(c)) = m.get(k) {
                     out.push_str(&format!(" {k}:{}", c.state));
-                    if let Some((from, _, el, len)) = &c.fade {
-                        out.push_str(&format!("~{from}@{:.2}/{:.2}", el, len));
+                    for f in &c.fades {
+                        out.push_str(&format!("~{}@{:.2}/{:.2}", f.state, f.elapsed, f.length));
                     }
                     if c.children.values().any(|v| matches!(v, Slot::Ctrl(_))) {
                         out.push_str(" [");
@@ -826,6 +1010,7 @@ impl Runner {
     pub fn frame(&mut self, host: &mut dyn Host, dt: f64) -> Pose {
         self.life_time += dt;
         self.temps.clear();
+        self.alive.clear();
         let pack = self.pack.clone();
         let def = self.def.clone();
         let mut slots = std::mem::take(&mut self.slots);
@@ -845,6 +1030,8 @@ impl Runner {
                 last: &self.last_pose,
                 trs_mats: &mut self.trs_mats,
                 fired: &mut self.fired,
+                alive: &mut self.alive,
+                pass: new_pass(),
             };
             let t = Times::default();
             if !self.initialized {
@@ -907,5 +1094,30 @@ mod tests {
             r.frame(&mut H, 0.1);
         }
         assert_eq!(r.var("hit").num(), 1.0);
+    }
+
+    /// Leaving `up` fades it out over its own `blend_transition`; a state without one is cut,
+    /// and changing state again in mid-fade does not make the pose jump.
+    #[test]
+    fn a_state_fades_out_by_its_own_blend() {
+        let mut pack = Pack::default();
+        pack.add_bundle_json(
+            r#"{"files":[["animations/a.json",{"animations":{"animation.up":{"loop":true,"bones":{"b":{"rotation":[10,0,0]}}},
+                    "animation.down":{"loop":true,"bones":{"b":{"rotation":[-10,0,0]}}}}}],
+               ["animation_controllers/c.json",{"animation_controllers":{"controller.animation.c":{"initial_state":"up","states":{
+                    "up":{"animations":["up"],"blend_transition":1.0,"transitions":[{"down":"v.go==1"}]},
+                    "down":{"animations":["down"],"transitions":[{"none":"v.go==2"}]},
+                    "none":{"blend_transition":5,"transitions":[{"up":"v.go==3"}]}}}}}],
+               ["entity/e.json",{"minecraft:client_entity":{"description":{"identifier":"t:e","animations":{"up":"animation.up","down":"animation.down","c":"controller.animation.c"},
+                "scripts":{"animate":["c"]}}}}]]}"#,
+        );
+        let mut r = Runner::for_entity(Arc::new(pack), "t:e").unwrap();
+        let mut x = |go: f64| {
+            r.set_var("go", go);
+            r.frame(&mut H, 0.25).bones.get("b").map_or(0.0, |b| b.rotation[0])
+        };
+        assert_eq!(x(0.0), 10.0);
+        let got = [x(1.0), x(1.0), x(1.0), x(2.0), x(2.0)];
+        assert_eq!(got, [10.0, 5.0, 0.0, 2.5, 0.0]);
     }
 }

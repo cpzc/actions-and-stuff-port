@@ -1,6 +1,7 @@
 //! Molang evaluation. Numbers are f64; an unset variable reads as 0, as in Bedrock.
 
 use super::parser::{BinOp, Expr, Program, Scope};
+use super::vars::{Sym, Vars};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ pub enum Value {
     /// A bone's transform from `q.bone_orientation_trs`: translation, rotation (degrees) and
     /// scale, read as `.t/.r/.s` and then `.x/.y/.z`.
     Trs(Arc<[[f64; 3]; 3]>),
+    /// A colour (`.r/.g/.b/.a`) or a place on a texture (`.u/.v`), from `q.surface_particle_*`.
+    Rgba([f64; 4]),
 }
 
 impl Value {
@@ -32,6 +35,7 @@ impl Value {
             Value::Entity(_) => true,
             Value::Vec3(v) => v.iter().any(|&n| n != 0.0),
             Value::Trs(_) => true,
+            Value::Rgba(v) => v.iter().any(|&n| n != 0.0),
         }
     }
     pub fn str(s: &str) -> Value {
@@ -104,13 +108,16 @@ impl FxHasher {
 /// A `HashMap` with `FxHasher`.
 pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 
-/// A flat variable store: `v.a.b` is the key `"a.b"`.
-pub type Vars = FxMap<String, Value>;
-
 /// What the game answers: queries, context values and other entities' variables.
 pub trait Host {
     /// `q.name(args)`. `None` means the query is unknown; it reads as 0.
     fn query(&mut self, name: &str, args: &[Value]) -> Option<Value>;
+    /// `query` with arguments fixed in the script; `id` is the same number wherever the same is
+    /// asked, so an answer that holds for the frame can be kept by it.
+    fn ask(&mut self, name: &str, args: &[Value], id: u32) -> Option<Value> {
+        let _ = id;
+        self.query(name, args)
+    }
     /// `c.name`.
     fn context(&mut self, name: &str) -> Option<Value> {
         let _ = name;
@@ -197,106 +204,68 @@ fn const_fold(e: &Expr) -> Option<f64> {
     })
 }
 
-fn read(env: &mut Env<'_>, scope: Scope, path: &str) -> Value {
+#[inline]
+fn read(env: &mut Env<'_>, scope: Scope, path: Sym) -> Value {
     match scope {
-        Scope::Variable => env.vars.get(path).cloned().unwrap_or(Value::ZERO),
-        Scope::Temp => env.temps.get(path).cloned().unwrap_or(Value::ZERO),
-        Scope::Context => env.host.context(path).unwrap_or(Value::ZERO),
+        Scope::Variable => env.vars.at(path).cloned().unwrap_or(Value::ZERO),
+        Scope::Temp => env.temps.at(path).cloned().unwrap_or(Value::ZERO),
+        Scope::Context => env.host.context(path.text).unwrap_or(Value::ZERO),
     }
 }
 
 /// `v.a = v.b` also copies `v.b`'s members (`v.b.x` to `v.a.x`), as Molang structs do.
-fn assign(env: &mut Env<'_>, scope: Scope, path: &str, value: Value, src: Option<(Scope, &str)>) {
-    // Only a name that has ever had members (`p.x` written) needs the member scan: most
-    // assignments copy plain numbers, and scanning every variable for each was the
-    // runtime's biggest cost.
-    let src = src.filter(|(_, p)| STRUCT_ROOTS.with(|r| r.borrow().contains(*p)));
-    if let Some((Scope::Context, _)) = src {
-        return set(env, scope, path, value);
-    }
-    // A struct copy's members, read before anything is written (the store is borrowed).
+fn assign(env: &mut Env<'_>, scope: Scope, path: Sym, value: Value, src: Option<(Scope, Sym)>) {
+    // A struct copy's members, read before anything is written.
     let mut copied = Vec::new();
     if let Some((s, p)) = src {
         let store: &Vars = if s == Scope::Variable { env.vars } else { env.temps };
-        for (k, v) in store.iter() {
-            if let Some(rest) = k.strip_prefix(p).and_then(|r| r.strip_prefix('.')) {
-                copied.push((format!("{path}.{rest}"), v.clone()));
-            }
-        }
-    }
-    let vec = match &value {
-        Value::Vec3(v) => Some(*v),
-        _ => None,
-    };
-    let trs = match &value {
-        Value::Trs(m) => Some(m.clone()),
-        _ => None,
-    };
-    set(env, scope, path, value);
-    // A vector value is a Molang struct: `t.arm = q.bone_origin('x')` fills
-    // `t.arm.x/.y/.z` for the later `t.arm.y` reads. One key buffer for all its members.
-    if vec.is_some() || trs.is_some() {
-        let mut key = String::with_capacity(path.len() + 4);
-        key.push_str(path);
-        let base = key.len();
-        if let Some(v) = vec {
-            for (i, a) in [".x", ".y", ".z"].iter().enumerate() {
-                key.truncate(base);
-                key.push_str(a);
-                set(env, scope, &key, Value::Num(v[i]));
-            }
-        }
-        if let Some(m) = trs {
-            for (k, part) in [".t", ".r", ".s"].iter().enumerate() {
-                key.truncate(base);
-                key.push_str(part);
-                set(env, scope, &key, Value::Vec3(m[k]));
-                let mid = key.len();
-                for (i, a) in [".x", ".y", ".z"].iter().enumerate() {
-                    key.truncate(mid);
-                    key.push_str(a);
-                    set(env, scope, &key, Value::Num(m[k][i]));
+        if let Some(members) = p.members(path) {
+            for m in members.iter() {
+                if let Some(v) = store.at(m.from) {
+                    copied.push((m.to(path), v.clone()));
                 }
             }
         }
     }
-    for (k, v) in copied {
-        set(env, scope, &k, v);
-    }
-}
-
-thread_local! {
-    /// Every variable path prefix that has had a member written (`a` and `a.b` for `a.b.c`).
-    static STRUCT_ROOTS: std::cell::RefCell<std::collections::HashSet<String, std::hash::BuildHasherDefault<FxHasher>>> = Default::default();
-}
-
-/// Notes `path`'s prefixes as struct roots (see `assign`); for stores filled outside `set`.
-pub fn note_path(path: &str) {
-    if !path.contains('.') {
-        return;
-    }
-    STRUCT_ROOTS.with(|r| {
-        let mut r = r.borrow_mut();
-        for (i, c) in path.char_indices() {
-            if c == '.' && !r.contains(&path[..i]) {
-                r.insert(path[..i].to_string());
+    // A vector value is a Molang struct: `t.arm = q.bone_origin('x')` fills
+    // `t.arm.x/.y/.z` for the later `t.arm.y` reads.
+    match &value {
+        Value::Num(_) | Value::Str(_) | Value::Entity(_) => set(env, scope, path, value),
+        Value::Rgba(c) => {
+            for (n, i) in path.rgba().iter().zip([0, 1, 2, 3, 0, 1]) {
+                set(env, scope, n, Value::Num(c[i]));
+            }
+            set(env, scope, path, value);
+        }
+        Value::Vec3(v) => {
+            let v = *v;
+            set(env, scope, path, value);
+            for (n, x) in path.xyz().iter().zip(v) {
+                set(env, scope, n, Value::Num(x));
             }
         }
-    });
+        Value::Trs(m) => {
+            let m = m.clone();
+            set(env, scope, path, value);
+            for (part, v) in path.trs().iter().zip(*m) {
+                set(env, scope, part, Value::Vec3(v));
+                for (n, x) in part.xyz().iter().zip(v) {
+                    set(env, scope, n, Value::Num(x));
+                }
+            }
+        }
+    }
+    for (n, v) in copied {
+        set(env, scope, n, v);
+    }
 }
 
-fn set(env: &mut Env<'_>, scope: Scope, path: &str, value: Value) {
-    let store = match scope {
-        Scope::Variable => &mut *env.vars,
-        Scope::Temp => &mut *env.temps,
-        Scope::Context => return,
-    };
-    // Overwrite in place: no key allocation for a variable already set.
-    if let Some(slot) = store.get_mut(path) {
-        *slot = value;
-    } else {
-        note_path(path);
-        store.insert(path.to_string(), value);
+#[inline]
+fn set(env: &mut Env<'_>, scope: Scope, path: Sym, value: Value) {
+    match scope {
+        Scope::Variable => env.vars.put(path, value),
+        Scope::Temp => env.temps.put(path, value),
+        Scope::Context => {}
     }
 }
 
@@ -306,6 +275,7 @@ fn eval(e: &Expr, env: &mut Env<'_>) -> R {
         Expr::Str(s) => Value::Str(s.clone()),
         Expr::This => Value::Num(env.this),
         Expr::Var(scope, path) => read(env, *scope, path),
+        Expr::Ask(q) => env.host.ask(&q.name, &q.args, q.id).unwrap_or(Value::ZERO),
         // `q.__array_pick(i, a, b, ...)`: a render controller's `Array.x[i]` inside a larger
         // expression (see render.rs). Entry `floor(i)`, clamped; only that entry is evaluated.
         Expr::Query(name, args) if name == "__array_pick" && args.len() > 1 => {
@@ -369,7 +339,7 @@ fn eval(e: &Expr, env: &mut Env<'_>) -> R {
         Expr::Assign(scope, path, value) => {
             let v = eval(value, env)?;
             let src = match value.as_ref() {
-                Expr::Var(s, p) if *s != Scope::Context => Some((*s, p.as_str())),
+                Expr::Var(s, p) if *s != Scope::Context => Some((*s, *p)),
                 _ => None,
             };
             assign(env, *scope, path, v, src);
@@ -406,8 +376,9 @@ fn eval(e: &Expr, env: &mut Env<'_>) -> R {
         Expr::Arrow(lhs, rhs) => match eval(lhs, env)? {
             Value::Entity(id) => match rhs.as_ref() {
                 Expr::Var(Scope::Variable, path) => {
-                    env.host.foreign_variable(id, path).unwrap_or(Value::ZERO)
+                    env.host.foreign_variable(id, path.text).unwrap_or(Value::ZERO)
                 }
+                Expr::Ask(q) => env.host.foreign_query(id, &q.name, &q.args).unwrap_or(Value::ZERO),
                 Expr::Query(name, args) => {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args {
@@ -434,8 +405,8 @@ fn binary(op: BinOp, a: &Expr, b: &Expr, env: &mut Env<'_>) -> R {
         BinOp::Coalesce => {
             // `v.x ?? d`: d when v.x was never set.
             let set = match a {
-                Expr::Var(Scope::Variable, p) => env.vars.contains_key(p.as_str()),
-                Expr::Var(Scope::Temp, p) => env.temps.contains_key(p.as_str()),
+                Expr::Var(Scope::Variable, p) => env.vars.at(p).is_some(),
+                Expr::Var(Scope::Temp, p) => env.temps.at(p).is_some(),
                 _ => true,
             };
             return if set { eval(a, env) } else { eval(b, env) };

@@ -1,6 +1,8 @@
 //! Molang lexer and parser. Identifiers are case-insensitive and lowercased here;
 //! string literals keep their case.
 
+use super::eval::Value;
+use super::vars::{ask_id, sym, Sym};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,13 +133,50 @@ pub enum BinOp {
     Coalesce,
 }
 
+/// A query with fixed arguments, made ready once.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub name: String,
+    pub args: Vec<Value>,
+    /// The same number wherever the same is asked (`Host::ask`).
+    pub id: u32,
+}
+
+/// `q.name(args)`, as an `Ask` when every argument is a plain number or string.
+fn query(name: String, args: Vec<Expr>) -> Expr {
+    fn fixed(e: &Expr) -> Option<Value> {
+        Some(match e {
+            Expr::Num(n) => Value::Num(*n),
+            Expr::Str(s) | Expr::Resource(s) => Value::Str(s.clone()),
+            Expr::Neg(a) => match **a {
+                Expr::Num(n) => Value::Num(-n),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+    if name == "__array_pick" {
+        return Expr::Query(name, args);
+    }
+    match args.iter().map(fixed).collect::<Option<Vec<_>>>() {
+        Some(fixed) => {
+            let id = ask_id(&format!("{name}{fixed:?}"));
+            Expr::Ask(Box::new(Ask { name, args: fixed, id }))
+        }
+        None => Expr::Query(name, args),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Num(f64),
     Str(std::sync::Arc<str>),
     This,
-    Var(Scope, String),
+    Var(Scope, Sym),
     Query(String, Vec<Expr>),
+    /// A query whose arguments are all fixed (`q.is_item_name_any('slot.weapon.mainhand', 0,
+    /// 'minecraft:bow')`).
+    Ask(Box<Ask>),
     Math(String, Vec<Expr>),
     /// `geometry.x`, `texture.x`, `material.x`, `array.x`: render-controller names.
     Resource(std::sync::Arc<str>),
@@ -149,11 +188,11 @@ pub enum Expr {
     Bin(BinOp, Box<Expr>, Box<Expr>),
     /// `a ? b : c`, or `a ? b` (c absent: 0).
     Cond(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
-    Assign(Scope, String, Box<Expr>),
+    Assign(Scope, Sym, Box<Expr>),
     Block(Vec<Expr>),
     Return(Option<Box<Expr>>),
     Loop(Box<Expr>, Box<Expr>),
-    ForEach(Scope, String, Box<Expr>, Box<Expr>),
+    ForEach(Scope, Sym, Box<Expr>, Box<Expr>),
     Break,
     Continue,
     Arrow(Box<Expr>, Box<Expr>),
@@ -468,13 +507,13 @@ impl Parser {
                     return self.keyword(&name);
                 }
                 match name.as_str() {
-                    "v" | "variable" => Ok(Expr::Var(Scope::Variable, self.path()?)),
-                    "t" | "temp" => Ok(Expr::Var(Scope::Temp, self.path()?)),
-                    "c" | "context" => Ok(Expr::Var(Scope::Context, self.path()?)),
+                    "v" | "variable" => Ok(Expr::Var(Scope::Variable, sym(&self.path()?))),
+                    "t" | "temp" => Ok(Expr::Var(Scope::Temp, sym(&self.path()?))),
+                    "c" | "context" => Ok(Expr::Var(Scope::Context, sym(&self.path()?))),
                     "q" | "query" => {
                         let n = self.path()?;
                         let a = self.args()?;
-                        let q = Expr::Query(n, a);
+                        let q = query(n, a);
                         // `q.bone_origin('arm').z`: vector components come after the call.
                         Ok(self.member_suffix(q))
                     }

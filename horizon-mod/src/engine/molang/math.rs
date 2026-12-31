@@ -136,7 +136,8 @@ fn ease(kind: &str, t: f64) -> f64 {
             }
             "circ" => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
             "back" => {
-                let c1 = 1.70158;
+                // The in-out curve overshoots further, as each half runs twice as fast.
+                let c1 = if mode == 2 { 1.70158 * 1.525 } else { 1.70158 };
                 (c1 + 1.0) * t * t * t - c1 * t * t
             }
             "elastic" => {
@@ -160,6 +161,21 @@ fn ease(kind: &str, t: f64) -> f64 {
                 1.0 - f_in(2.0 - 2.0 * t) / 2.0
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ease;
+
+    #[test]
+    fn eases_meet_their_ends() {
+        for k in ["in_back", "out_back", "in_out_back", "in_out_cubic", "in_out_sine"] {
+            assert!(ease(k, 0.0).abs() < 1e-9 && (ease(k, 1.0) - 1.0).abs() < 1e-9, "{k}");
+        }
+        assert!((ease("in_out_back", 0.5) - 0.5).abs() < 1e-9);
+        // Its furthest pull back.
+        assert!((ease("in_out_back", 0.25) + 0.0996818).abs() < 1e-6);
     }
 }
 

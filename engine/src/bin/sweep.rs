@@ -152,7 +152,7 @@ fn main() {
                     q.into_iter().for_each(&mut *f);
                 };
                 ig.mesh(ipose, |b, c, _| if !d.hidden.contains(&ig.bones[b].key) { face(c) });
-                ig.texture_meshes(ipose, |_, c, _, _| face(c));
+                ig.texture_meshes(ipose, |_, c, _, _, _| face(c));
             });
             if lo[0] > hi[0] { continue; }
             let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max);

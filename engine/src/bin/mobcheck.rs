@@ -5,6 +5,9 @@
 //! Env: SPEED=<blocks/s> walks; SECS=<s> run length (default 1.5); STATE=q1,q2 forces queries
 //! true; VARIANT=<n>; DUMP=<file.json> writes every drawn quad (model px, texture px, texture)
 //! for tools/mob_sheet.py to draw a contact sheet.
+//! DIE=1 dies after one second and prints where the body lies; BONES=a,b prints those bones ten
+//! times a second with the variables VARS=a,b. YAW, CAM, VY=<n> and AIR=1 set the body's turn, the
+//! camera, the vertical speed and being off the ground.
 use actions_engine::{Host, Pack, Runner, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -13,6 +16,7 @@ use std::sync::Arc;
 
 struct Mob {
     t: f64,
+    pivots: BTreeMap<String, [f64; 3]>,
 }
 
 fn env_num(k: &str) -> f64 {
@@ -24,8 +28,23 @@ impl Host for Mob {
         let speed = env_num("SPEED");
         Some(match name {
             q if std::env::var("STATE").is_ok_and(|v| v.split(',').any(|x| x == q)) => Value::bool(true),
-            "is_alive" => Value::Num(1.0),
-            "is_on_ground" => Value::Num(1.0),
+            // DIE=1: dead from one second on, standing still in the open.
+            "is_alive" => Value::bool(std::env::var("DIE").is_err() || self.t < 1.0),
+            "death_ticks" if std::env::var("DIE").is_ok() => Value::Num(if self.t < 1.0 { 0.0 } else { ((self.t - 1.0) * 20.0).floor() + 1.0 }),
+            "frame_alpha" => Value::Num((self.t * 20.0).fract()),
+            "bone_origin" => {
+                let p = _args.first().and_then(|a| a.as_str()).and_then(|b| self.pivots.get(&b.to_ascii_lowercase())).copied().unwrap_or([0.0; 3]);
+                Value::Vec3([-p[0], 24.0 - p[1], p[2]])
+            }
+            "life_time" => return None,
+            "position" => Value::Num([0.5, 200.0, 6.5][_args.first().map_or(0, |a| a.num() as usize).min(2)]),
+            // YAW=<deg> the body's; CAM=<deg> the camera's, looking at the mob.
+            "body_y_rotation" => Value::Num(env_num("YAW")),
+            "camera_rotation" => Value::Num(if _args.first().is_some_and(|a| a.num() == 1.0) { env_num("CAM") } else { 0.0 }),
+            "rotation_to_camera" => Value::Num(if _args.first().is_some_and(|a| a.num() == 1.0) { env_num("CAM") + 180.0 } else { 0.0 }),
+            "is_on_ground" => Value::bool(std::env::var("AIR").is_err()),
+            "vertical_speed" => Value::Num(env_num("VY")),
+            "relative_block_has_any_tag" => Value::bool(_args.get(1).is_some_and(|a| a.num() < 0.0)),
             "health" | "max_health" => Value::Num(20.0),
             "time_stamp" => Value::Num(self.t * 20.0),
             "modified_move_speed" => Value::Num((speed / 4.3).min(1.0)),
@@ -35,7 +54,7 @@ impl Host for Mob {
             "variant" | "mark_variant" | "skin_id" => Value::Num(env_num("VARIANT")),
             "model_scale" => Value::Num(1.0),
             "is_baby" => Value::bool(std::env::var("BABY").is_ok()),
-            "hurt_time" | "vertical_speed" | "head_x_rotation" | "head_y_rotation" | "target_x_rotation" | "target_y_rotation" | "body_y_rotation" => Value::Num(0.0),
+            "hurt_time" | "head_x_rotation" | "head_y_rotation" | "target_x_rotation" | "target_y_rotation" => Value::Num(0.0),
             "is_first_person" | "is_local_player" | "is_riding" | "is_sneaking" | "is_sleeping" | "is_in_water" | "is_swimming" | "is_on_fire" | "is_invisible" => Value::Num(0.0),
             "distance_from_camera" => Value::Num(5.0),
             "time_of_day" => Value::Num(0.25),
@@ -69,16 +88,48 @@ fn main() {
             continue;
         }
         let mut r = Runner::for_entity(pack.clone(), id).unwrap();
-        let mut g = Mob { t: 0.0 };
+        let mut pivots = BTreeMap::new();
+        for geo in r.def().geometry.values().filter_map(|k| pack.geometries.get(k)) {
+            for b in &geo.bones {
+                pivots.entry(b.key.clone()).or_insert(b.pivot.map(|v| v as f64));
+            }
+        }
+        let mut g = Mob { t: 0.0, pivots };
         let mut pose = Default::default();
         for _ in 0..frames {
             g.t += 1.0 / 60.0;
             pose = r.frame(&mut g, 1.0 / 60.0);
-            // BONES=a,b: those bones' posed scale every quarter second.
+            // BONES=a,b: those bones' posed scale ten times a second, with the variables VARS=a,b.
+            // With DIE, also where the drawn body is after the game's own fall (mobs.rs `death_tip`).
+            if std::env::var("DIE").is_ok() && g.t > 0.95 && (g.t * 60.0).round() as usize % 6 == 0 {
+                let f = ((g.t - 1.0) * 1.6).max(0.0).sqrt().min(1.0) as f32 * if id == "minecraft:spider" { std::f32::consts::PI } else { std::f32::consts::FRAC_PI_2 };
+                let (mut lo, mut hi, mut n) = ([f32::MAX; 3], [f32::MIN; 3], 0);
+                for d in r.render(&mut g) {
+                    let Some(geo) = pack.geometries.get(&d.geometry) else { continue };
+                    geo.mesh(&pose, |b, c, _| {
+                        if d.hidden.contains(&geo.bones[b].key) {
+                            return;
+                        }
+                        n += 1;
+                        for p in c {
+                            let y = p[1] + 0.125;
+                            let q = [p[0] * f.cos() - y * f.sin(), p[0] * f.sin() + y * f.cos() - 0.125, p[2]];
+                            for k in 0..3 {
+                                lo[k] = lo[k].min(q[k]);
+                                hi[k] = hi[k].max(q[k]);
+                            }
+                        }
+                    });
+                }
+                println!("   t {:.2} fallen: {n} quads {lo:.1?}..{hi:.1?}", g.t);
+            }
             if let Ok(list) = std::env::var("BONES") {
-                if (g.t * 60.0).round() as usize % 15 == 0 {
+                if (g.t * 60.0).round() as usize % 6 == 0 {
                     for b in list.split(',') {
-                        println!("   t {:.2} {b} {:?}", g.t, pose.bones.get(b).map(|t| t.scale));
+                        println!("   t {:.2} {b} {:?}", g.t, pose.bones.get(b).map(|t| (t.position, t.rotation, t.scale)));
+                        if let Ok(v) = std::env::var("VARS") {
+                            println!("      {}", v.split(',').map(|n| format!("{n}={:?}", r.var(n))).collect::<Vec<_>>().join(" "));
+                        }
                     }
                 }
             }

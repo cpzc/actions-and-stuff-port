@@ -51,6 +51,8 @@ pub struct BoneAnim {
     pub scale: Option<Channel>,
     /// `relative_to: {rotation: "entity"}`.
     pub rotation_relative: bool,
+    /// The position reads `this`, which starts from the bone's place at rest (`Pack::rest`).
+    pub position_reads_this: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,20 +80,49 @@ pub struct Animation {
 
 /// A sound or particle an animation or controller state names (`{"effect": "ipeqwq"}`):
 /// the short name resolves through the entity's own `sound_effects` / `particle_effects`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Effect {
     pub sound: bool,
     pub effect: String,
     pub locator: Option<String>,
+    /// `pre_effect_script`, run in the new emitter's variables, with the names it mentions.
+    pub pre: Option<(Arc<Program>, Vec<String>)>,
+    /// `bind_to_actor`: the emitter follows the entity (the default).
+    pub bind: bool,
+}
+
+/// The variables a script mentions, by the first part of their name (`v.color.r`: `color`).
+pub fn mentioned(src: &str, out: &mut Vec<String>) {
+    let s = src.to_ascii_lowercase();
+    let b = s.as_bytes();
+    for pat in ["v.", "variable."] {
+        for (i, _) in s.match_indices(pat) {
+            if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.') {
+                continue;
+            }
+            let rest = &s[i + pat.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let name = &rest[..end];
+            if !name.is_empty() && !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
 }
 
 /// `{"effect": ..}` or a list of them.
-pub fn effects(v: Option<&Json>, sound: bool) -> Vec<Effect> {
+pub fn effects(v: Option<&Json>, sound: bool, c: &Compiler) -> Vec<Effect> {
     let one = |o: &Json| {
         Some(Effect {
             sound,
             effect: o.get("effect")?.as_str()?.to_string(),
-            locator: o.get("locator").and_then(|l| l.as_str()).map(|s| s.to_ascii_lowercase()),
+            locator: o.get("locator").and_then(|l| l.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()),
+            pre: o.get("pre_effect_script").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()).map(|s| {
+                let mut names = Vec::new();
+                mentioned(s, &mut names);
+                (c.compile(s), names)
+            }),
+            bind: o.get("bind_to_actor").and_then(|b| b.as_bool()).unwrap_or(true),
         })
     };
     match v {
@@ -101,7 +132,7 @@ pub fn effects(v: Option<&Json>, sound: bool) -> Vec<Effect> {
     }
 }
 
-fn comp(v: &Json, c: &Compiler) -> Comp {
+pub(crate) fn comp(v: &Json, c: &Compiler) -> Comp {
     match v {
         Json::Number(n) => Comp::Const(*n),
         Json::String(s) => {
@@ -169,6 +200,16 @@ fn channel(v: &Json, c: &Compiler) -> Option<Channel> {
     vec3(v, c).map(Channel::Static)
 }
 
+/// Whether any script in `j` mentions `this`.
+fn reads_this(j: &Json) -> bool {
+    match j {
+        Json::String(s) => s.contains("this"),
+        Json::Array(a) => a.iter().any(reads_this),
+        Json::Object(o) => o.values().any(reads_this),
+        _ => false,
+    }
+}
+
 impl Animation {
     pub fn parse(id: &str, j: &Json, c: &Compiler) -> Animation {
         let mut bones = Vec::new();
@@ -177,6 +218,7 @@ impl Animation {
             for (name, b) in bs {
                 let mut ba = BoneAnim::default();
                 ba.rotation_relative = b.get("relative_to").and_then(|r| r.get("rotation")).and_then(Json::as_str) == Some("entity");
+                ba.position_reads_this = b.get("position").is_some_and(reads_this);
                 for (field, slot) in [
                     ("rotation", &mut ba.rotation),
                     ("position", &mut ba.position),
@@ -211,7 +253,7 @@ impl Animation {
             if let Some(Json::Object(m)) = j.get(key) {
                 for (t, v) in m {
                     let Ok(time) = t.trim().parse::<f64>() else { continue };
-                    effs.extend(effects(Some(v), sound).into_iter().map(|e| (time, e)));
+                    effs.extend(effects(Some(v), sound, c).into_iter().map(|e| (time, e)));
                 }
             }
         }
@@ -300,13 +342,17 @@ fn sample(ch: &Channel, time: f64, env: &mut Env<'_>, this: [f64; 3]) -> [f64; 3
 }
 
 impl Animation {
-    /// Adds this animation at `time`, weighted, to `pose`.
-    pub fn apply(&self, time: f64, weight: f64, env: &mut Env<'_>, pose: &mut Pose) {
+    /// Adds this animation at `time`, weighted, to `pose`. `rest`: a bone's place at rest.
+    pub fn apply(&self, time: f64, weight: f64, env: &mut Env<'_>, pose: &mut Pose, rest: &dyn Fn(&str) -> [f64; 3]) {
         if weight == 0.0 {
             return;
         }
         for (bone, ba) in &self.bones {
-            let cur = pose.bones.get(bone).copied().unwrap_or_default();
+            let slot = match pose.bones.get_mut(bone) {
+                Some(slot) => slot,
+                None => pose.bones.entry(bone.clone()).or_default(),
+            };
+            let cur = *slot;
             let mut t: BoneTransform = cur;
             if let Some(ch) = &ba.rotation {
                 let v = sample(ch, time, env, cur.rotation);
@@ -316,7 +362,12 @@ impl Animation {
                 t.relative |= ba.rotation_relative;
             }
             if let Some(ch) = &ba.position {
-                let v = sample(ch, time, env, cur.position);
+                let mut this = cur.position;
+                if ba.position_reads_this {
+                    let r = rest(bone);
+                    this = [0, 1, 2].map(|i| this[i] + r[i]);
+                }
+                let v = sample(ch, time, env, this);
                 for i in 0..3 {
                     t.position[i] = if self.override_previous { v[i] * weight } else { cur.position[i] + v[i] * weight };
                 }
@@ -333,12 +384,7 @@ impl Animation {
             {
                 eprintln!("  {} {bone}: rot {:.1?} pos {:.1?} (w {weight:.2})", self.id, t.rotation, t.position);
             }
-            match pose.bones.get_mut(bone) {
-                Some(slot) => *slot = t,
-                None => {
-                    pose.bones.insert(bone.clone(), t);
-                }
-            }
+            *slot = t;
         }
     }
 }
@@ -373,7 +419,7 @@ mod tests {
         let mut h = H(0.5);
         let mut env = Env { vars: &mut v, temps: &mut t, host: &mut h, this: 0.0 };
         let mut pose = Pose::default();
-        a.apply(0.5, 1.0, &mut env, &mut pose);
+        a.apply(0.5, 1.0, &mut env, &mut pose, &|_| [0.0; 3]);
         let b = pose.bones["rightarm"];
         assert!((b.rotation[0] - 45.0).abs() < 1e-9);
         assert!((b.position[1] - 1.0).abs() < 1e-9);
@@ -390,7 +436,7 @@ mod tests {
             let mut env = Env { vars: &mut v, temps: &mut t, host: &mut h, this: 0.0 };
             let mut pose = Pose::default();
             pose.bones.insert("b".into(), BoneTransform { scale: [3.0, 3.0, 3.0], ..Default::default() });
-            a.apply(0.0, 1.0, &mut env, &mut pose);
+            a.apply(0.0, 1.0, &mut env, &mut pose, &|_| [0.0; 3]);
             pose.bones["b"].scale
         };
         assert_eq!(at(true), [2.0, 1.0, 0.5]);

@@ -9,6 +9,7 @@ pub mod controller;
 pub mod geo;
 pub mod molang;
 pub mod pack;
+pub mod particle;
 pub mod pose;
 pub mod render;
 pub mod runner;

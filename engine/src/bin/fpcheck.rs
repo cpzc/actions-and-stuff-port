@@ -66,6 +66,12 @@ impl Host for Game {
                 }
                 _ => false,
             })),
+            // VEHICLE=boat: what the player rides.
+            "is_riding" if std::env::var("VEHICLE").is_ok() => Value::Num(1.0),
+            "is_riding_any_entity_of_type" if std::env::var("VEHICLE").is_ok() => {
+                let v = format!("minecraft:{}", std::env::var("VEHICLE").unwrap());
+                Value::bool(args.iter().any(|a| matches!(a, Value::Str(s) if **s == *v)))
+            }
             // STATE=q1,q2: these queries answer true (is_in_water,is_swimming,is_riding,...);
             // RIDEYAW=<deg>: the vehicle's yaw.
             q if std::env::var("STATE").is_ok_and(|v| v.split(',').any(|x| x == q)) => Value::bool(true),
@@ -138,6 +144,8 @@ fn main() {
         let swing = swing_at.map(|s| (g.t - s) / 0.3).filter(|p| (0.0..1.0).contains(p)).unwrap_or(0.0);
         r.set_var("attack_time", swing);
         r.set_var("variable.attack_time", swing);
+        r.set_var("is_holding_right", if g.held.is_empty() { 0.0 } else { 1.0 });
+        r.set_var("bob_animation", 1.0);
         pose = r.frame(&mut g, 1.0 / 60.0);
         actions_engine::runner::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
         // HIT: red flash for half a second after the hit, as the game runs render each frame.
@@ -229,7 +237,7 @@ fn main() {
                 for (name, anchor) in [("H2 pivot", ri.pivot), ("H3 pivot-24", [ri.pivot[0], ri.pivot[1] - 24.0, ri.pivot[2]])] {
                     let base = m.mul(&actions_engine::Mat4::translate(anchor));
                     if std::env::var("MESHSEARCH").is_ok() {
-                        ig.texture_meshes(&ipose, |_, c, _, _| {
+                        ig.texture_meshes(&ipose, |_, c, _, _, _| {
                             let c = c.map(|q| base.point(q));
                             // corners: TL, BL (handle end), BR, TR (tip end)
                             let d: f32 = (0..3).map(|k| (c[1][k] - fist[k]).powi(2)).sum::<f32>().sqrt();
@@ -266,7 +274,7 @@ fn main() {
                     }
                     let (lo, hi) = bounds(|f| {
                         ig.mesh(&ipose, |_, c, _| c.into_iter().map(|q| base.point(q)).for_each(&mut *f));
-                        ig.texture_meshes(&ipose, |_, c, _, _| c.into_iter().map(|q| base.point(q)).for_each(&mut *f));
+                        ig.texture_meshes(&ipose, |_, c, _, _, _| c.into_iter().map(|q| base.point(q)).for_each(&mut *f));
                     });
                     let dist: f32 = (0..3).map(|k| (fist[k] - fist[k].clamp(lo[k], hi[k])).powi(2)).sum::<f32>().sqrt();
                     println!("{} bound bone '{}' top-level {top}: {name}: fist-to-model {dist:.1} px, bounds {lo:.1?}..{hi:.1?}", d.geometry, ig.bones[bi].name);
@@ -291,12 +299,12 @@ fn main() {
             let Some(geo) = pack.geometries.get(&d.geometry) else { continue };
             let (lo, hi) = bounds(|f| {
                 geo.mesh(&ipose, |_, c, _| c.into_iter().map(|q| m.point(q)).for_each(&mut *f));
-                geo.texture_meshes(&ipose, |_, c, _, _| c.into_iter().map(|q| m.point(q)).for_each(&mut *f));
+                geo.texture_meshes(&ipose, |_, c, _, _, _| c.into_iter().map(|q| m.point(q)).for_each(&mut *f));
             });
             println!("item {} -> {}: bounds {lo:.1?}..{hi:.1?} (item bone origin {:.1?}) textures {:?}", d.controller, d.geometry, m.point([0.0; 3]), d.textures);
             if std::env::var("TMESH").is_ok() {
                 // Each texture mesh: corners tl, bl, br, tr (texture top-left, bottom-left, ...).
-                geo.texture_meshes(&ipose, |bi, c, _, tex| {
+                geo.texture_meshes(&ipose, |bi, c, _, tex, _| {
                     let c = c.map(|q| m.point(q));
                     println!("  tmesh {} {tex}: tl {:.1?} bl {:.1?} br {:.1?} tr {:.1?}", geo.bones[bi].name, c[0], c[1], c[2], c[3]);
                 });

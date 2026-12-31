@@ -9,7 +9,7 @@
 [![build](https://github.com/cpzc/actions-and-stuff-port/actions/workflows/build.yml/badge.svg)](https://github.com/cpzc/actions-and-stuff-port/actions/workflows/build.yml)
 ![Rust](https://img.shields.io/badge/Rust-engine-b7410e?logo=rust&logoColor=white)
 ![Minecraft](https://img.shields.io/badge/Minecraft-26.4.1-62b47a)
-![Horizon](https://img.shields.io/badge/Horizon-ee172b7-4a6fa5)
+![Horizon](https://img.shields.io/badge/Horizon-0342a42-4a6fa5)
 ![Unofficial](https://img.shields.io/badge/port-unofficial-555)
 
 **[Build your mod →](https://cpzc.github.io/actions-and-stuff-port/)** · [Build guide](docs/BUILD_YOUR_OWN.md) · [Resource pack](docs/RESOURCE_PACK.md)
@@ -37,7 +37,13 @@ A Rust runtime for Bedrock animations drives players, mobs and first-person item
 - **First person**: arms and held items follow A&S's first-person animations: swinging, eating, drinking, bows, crossbows, shields, spyglass, fishing rod, mace smash.
 - **Mobs**: every living mob that A&S has a client entity for uses A&S's model and animations, including variants, colours, saddles, held items and hurt tint.
 - **Movement**: sprinting, jumping, swimming, climbing and riding boats and horses use A&S's animation controllers.
-- **Sounds**: sounds keyed in A&S's animations play in game.
+- **Effects**: A&S's own particles (landing dust and shockwaves, walking dust, mob effects), glowing eyes, enchantment glint and glowing outlines.
+- **Holsters**: your sword or tool hangs on your back or hip in third person.
+- **Stances**: you hold swords, axes, maces, crossbows, spears and torches the way A&S poses them.
+- **Things**: arrows, tridents, thrown items, fireballs, minecarts, XP orbs, end crystals and cushions use A&S's models.
+- **World**: A&S's grass, leaf, water, sky and fog colours for each biome.
+- **Settings**: the pack's own settings, in the game under **Options... → Mods... → Actions & Stuff → Config**.
+- **Sounds**: sounds keyed in A&S's animations play in game, and mobs use A&S's voices.
 - **Resource pack** (optional): A&S's item icons, or icons plus block, world and GUI textures, as a Java resource pack.
 
 <img src="docs/images/animals.gif" alt="Animated: a player in diamond armour rides a horse across a cherry grove hilltop above a misty valley, a sheep and a cow walking behind, past a pig, a fox and a llama" width="100%">
@@ -75,21 +81,22 @@ Each frame, the mod's hooks ask the engine to pose a model, then draw it through
 1. **Molang**: a compiler and evaluator for every expression in the pack (9,000+ strings, 0 parse errors), answered from live game state.
 2. **Animations and controllers**: linear, step and Catmull-Rom keyframes, timelines, loop modes, and state machines with blending.
 3. **Geometry**: Bedrock bones become push / translate / rotate / pop, and every cube becomes six textured quads, so per-cube rotations and per-face UVs are exact.
-4. **Hooks**: `render_player_pre`, `render_living_pre` and `render_hand` cancel vanilla's model and draw A&S's instead.
+4. **Hooks**: `render_player_pre`, `render_living_pre` and `render_hand` cancel vanilla's model and draw A&S's instead. Things that aren't mobs have no such hook: a built-in resource pack empties their vanilla textures, and the mod draws A&S's models into the world.
+5. **Effects**: a Bedrock particle engine, glints, outlines and the sky are drawn with the mod's own render pipelines.
 
 The engine has no dependencies and its own JSON parser, because Horizon native mods can't use registry crates.
 
 | Path | What it is |
 | --- | --- |
 | [`engine/`](engine) | `actions_engine`: Molang, animations, controllers, client entities, attachables, geometry, render controllers. `src/bin/` has offline checkers (`fpcheck`, `mobcheck`, `bench`, ...). |
-| [`horizon-mod/`](horizon-mod) | The mod: `src/lib.rs` (player and first-person hooks), `src/mobs.rs` (mobs). `src/engine/` is a synced copy; edit `engine/` instead. |
+| [`horizon-mod/`](horizon-mod) | The mod: `src/lib.rs` (player and first-person hooks), `mobs.rs` (mobs), `things.rs` (projectiles, minecarts and the like), `fx.rs` and `glow.rs` (particles, glint, outlines), `skies.rs` (biome colours and fog), `voices.rs` (sounds), `settings.rs` (settings menu). `src/engine/` is a synced copy; edit `engine/` instead. |
 | [`tools/`](tools) | Pack checking and unpacking, asset bundling, packaging, the resource pack builder, and the in-game test script. |
 | [`site/`](site) | The build page, published on GitHub Pages. It contains no pack content. |
 | [`docs/`](docs) | The build guide and the resource pack notes. |
 
 ## Working on the mod
 
-You need Rust (stable), Python 3 with Pillow, the Horizon launcher on build `ee172b7b26ebc080a62d0914363e5e3c4de68c84` with native mods enabled, and your own copy of Actions & Stuff.
+You need Rust (stable), Python 3 with Pillow, the Horizon launcher on build `0342a42bd8279d6d5ba4b06ef6f3271b797f5667` with native mods enabled, and your own copy of Actions & Stuff.
 
 ```sh
 # 1. Engine tests
@@ -116,16 +123,23 @@ Working:
 - [x] First-person arms, held items and item-use animations
 - [x] Third-person player, own skin, slim arms
 - [x] Swimming, climbing, riding, sleeping
-- [x] Enchantment glint, as a soft purple sheen
+- [x] Moving enchantment glint, glowing outlines and glowing mob parts
+- [x] A&S's particles: landing, walking and mob effects
+- [x] Holstered items on the back or hip
+- [x] Projectiles, minecarts, XP orbs, end crystals and cushions
+- [x] Boats and rafts, with the player's own paddles, and armour stands with the pack's 3D armour
+- [x] Biome sky, fog, grass, leaf and water colours
+- [x] In-game settings menu with the pack's own settings
 - [x] Mobs with variants, equipment and LOD, in singleplayer and LAN worlds you host
+- [x] Mannequins, with their skin, armour and held items
 - [x] Animation sounds
+- [x] The pack's own effects in place of Java's particles (smoke, crits, hearts, portals and more)
 - [x] Build page and Java resource pack
 
 Not yet, or not possible with Horizon today:
 
-- [ ] Emissive materials, and the scrolling glint texture (Horizon's `set_glint` shows nothing on atlas sprites)
-- [ ] Projectiles, minecarts and XP orbs (Horizon has no hook for them)
-- [ ] A&S's first-person full-body option
-- Particles stay vanilla: Horizon can't draw A&S's particle effects.
-- Other players stay vanilla: Horizon doesn't report their attacks or give their skins.
-- Mobs on servers you don't host stay vanilla: those servers don't send the mod the mob data.
+- [ ] Other players, and mobs on servers you don't host: built, but not tested with real players yet.
+- Vibrant Visuals lighting, and the volumetric fog that A&S only shows with it, have no counterpart in Java.
+
+> [!IMPORTANT]
+> The mod changes a few of the game's own functions (`src/mixins/`), so it fits only the Horizon build in `horizon-mod.toml`. For any other build the build page leaves those changes out: Java's own particles stay, block bits are darker, your body vanishes when you die, and armour stands on servers you don't host keep their default pose.

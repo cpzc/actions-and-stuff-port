@@ -20,6 +20,8 @@ pub struct EntityDef {
     pub pre_animation: Vec<Arc<Program>>,
     pub animate: Vec<(String, Option<Arc<Program>>)>,
     pub scale: Option<Arc<Program>>,
+    /// `scalex`, `scaley` and `scalez` (the wither's).
+    pub scale_axes: [Option<Arc<Program>>; 3],
     /// Molang run on the wearer every frame when this attaches to them
     /// (`scripts.parent_setup`: `v.oreville_mainhand_visible = 1; ...`).
     pub parent_setup: Vec<Arc<Program>>,
@@ -34,6 +36,19 @@ pub struct EntityDef {
     pub sound_effects: HashMap<String, String>,
     /// Short name to particle effect (`charging` -> `oreville_ans:gvzgfe`).
     pub particle_effects: HashMap<String, String>,
+    /// Its bones' places at rest (`Pack::rest`), found on the first use.
+    rest: std::sync::OnceLock<crate::molang::FxMap<String, [f64; 3]>>,
+    /// What each short name in `animations` plays (`Pack::play`), found on the first use.
+    plays: std::sync::OnceLock<crate::molang::FxMap<String, Play>>,
+}
+
+/// What an entity's short name stands for.
+#[derive(Clone, Debug)]
+pub enum Play {
+    Anim(Arc<Animation>),
+    Ctrl(Arc<Controller>),
+    /// A full id the pack doesn't have.
+    Missing(String),
 }
 
 impl EntityDef {
@@ -58,6 +73,7 @@ impl EntityDef {
             pre_animation: scripts(get("pre_animation"), c),
             animate: entries(get("animate"), c),
             scale: get("scale").map(|v| crate::controller::program(v, c)),
+            scale_axes: ["scalex", "scaley", "scalez"].map(|k| get(k).map(|v| crate::controller::program(v, c))),
             parent_setup: scripts(get("parent_setup"), c),
             geometry: map("geometry").into_iter().collect(),
             textures: map("textures"),
@@ -65,7 +81,61 @@ impl EntityDef {
             render_controllers: entries(desc.get("render_controllers"), c),
             sound_effects: map("sound_effects"),
             particle_effects: map("particle_effects"),
+            rest: Default::default(),
+            plays: Default::default(),
         })
+    }
+}
+
+impl Pack {
+    /// The attachable that draws `item` for a holder other than the player (`owner` as Bedrock
+    /// names it): one whose condition names this holder, else the item's own.
+    pub fn attachable_of(&self, item: &str, owner: &str) -> Option<Arc<EntityDef>> {
+        let short = owner.trim_start_matches("minecraft:");
+        let fits = |cond: &str| {
+            let named = cond.split('\'').skip(1).step_by(2).any(|n| n.trim_start_matches("minecraft:") == short);
+            named != cond.starts_with('!')
+        };
+        let own = self.attachables_for.iter().find(|(i, c, _)| i == item && fits(c)).map(|(_, _, d)| d.clone());
+        own.or_else(|| self.attachables.get(item).or_else(|| self.attachables.get(&format!("{item}.item"))).cloned())
+    }
+
+    /// The animation or controller `def` calls `short`.
+    pub fn play<'a>(&self, def: &'a EntityDef, short: &str) -> Option<&'a Play> {
+        let all = def.plays.get_or_init(|| {
+            def.animations
+                .iter()
+                .map(|(short, full)| {
+                    let play = match (self.animations.get(full), self.controllers.get(full)) {
+                        (Some(a), _) => Play::Anim(a.clone()),
+                        (None, Some(c)) => Play::Ctrl(c.clone()),
+                        _ => Play::Missing(full.clone()),
+                    };
+                    (short.clone(), play)
+                })
+                .collect()
+        });
+        all.get(short)
+    }
+
+    /// What `this` holds in a position script before any animation moves the bone: its pivot from
+    /// its parent's, x as in the model file; a bone without a parent counts y from 24 px up. (A&S
+    /// adds 24 back for its roots, and 2 for an eyebrow 2 px left of its parent.)
+    pub fn rest(&self, def: &EntityDef, bone: &str) -> [f64; 3] {
+        let all = def.rest.get_or_init(|| {
+            let mut keys: Vec<&String> = def.geometry.keys().collect();
+            keys.sort_by_key(|k| (k.as_str() != "default", k.as_str()));
+            let mut out = crate::molang::FxMap::default();
+            for g in keys.into_iter().filter_map(|k| self.geometries.get(&def.geometry[k])) {
+                for b in &g.bones {
+                    let from = b.parent.map_or([0.0, 24.0, 0.0], |p| g.bones[p].pivot);
+                    let d = [0, 1, 2].map(|i| (b.pivot[i] - from[i]) as f64);
+                    out.entry(b.key.clone()).or_insert([-d[0], d[1], d[2]]);
+                }
+            }
+            out
+        });
+        all.get(bone).copied().unwrap_or_default()
     }
 }
 
@@ -80,9 +150,13 @@ pub struct Pack {
     pub entities: crate::molang::FxMap<String, Arc<EntityDef>>,
     /// Attachables by item identifier (`minecraft:diamond_sword`).
     pub attachables: crate::molang::FxMap<String, Arc<EntityDef>>,
+    /// Attachables that draw an item for certain holders only: item, condition, attachable.
+    pub attachables_for: Vec<(String, String, Arc<EntityDef>)>,
     /// Geometries by identifier (`geometry.humanoid.custom`).
     pub geometries: crate::molang::FxMap<String, Arc<Geometry>>,
     pub render_controllers: crate::molang::FxMap<String, Arc<crate::render::RenderController>>,
+    /// Particle effects by identifier (`oreville_ans:uutgiw`).
+    pub particles: crate::molang::FxMap<String, Arc<crate::particle::ParticleDef>>,
     pub file_errors: Vec<(PathBuf, String)>,
 }
 
@@ -100,7 +174,7 @@ fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The folders of a pack the engine reads, in the order it reads them.
-pub const FOLDERS: [&str; 6] = ["animations", "animation_controllers", "entity", "attachables", "models", "render_controllers"];
+pub const FOLDERS: [&str; 7] = ["animations", "animation_controllers", "entity", "attachables", "models", "render_controllers", "particles"];
 
 impl Pack {
     /// `root` is the unpacked pack; `subpack` a folder name under `root/subpacks`, laid over it.
@@ -218,6 +292,10 @@ impl Pack {
                             for (item, cond) in items {
                                 let cond = cond.as_str().unwrap_or("");
                                 let for_player = cond.trim().is_empty() || (cond.contains("minecraft:player") && !cond.trim_start().starts_with('!'));
+                                if !cond.trim().is_empty() {
+                                    self.attachables_for.retain(|(i, _, d)| i != item || d.identifier != def.identifier);
+                                    self.attachables_for.push((item.clone(), cond.trim().to_string(), def.clone()));
+                                }
                                 if for_player {
                                     self.attachables.entry(item.clone()).or_insert_with(|| def.clone());
                                 }
@@ -233,6 +311,11 @@ impl Pack {
                         let r = crate::render::RenderController::parse(id, rc, &self.compiler);
                         self.render_controllers.insert(id.clone(), Arc::new(r));
                     }
+                }
+            }
+            "particles" => {
+                if let Some(def) = crate::particle::ParticleDef::parse(j, &self.compiler) {
+                    self.particles.insert(def.id.clone(), Arc::new(def));
                 }
             }
             "models" => {
@@ -273,4 +356,23 @@ pub fn bedrock_potion_id(java: &str) -> Option<u8> {
     ];
     let id = java.strip_prefix("minecraft:").unwrap_or(java);
     IDS.iter().position(|x| *x == id).map(|i| i as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_holder_gets_its_own_attachable() {
+        let def = |id: &str| {
+            let desc = format!(r#"{{"identifier": "{id}"}}"#);
+            Arc::new(EntityDef::parse(&crate::json::from_str(&desc).unwrap(), &Compiler::default()).unwrap())
+        };
+        let mut p = Pack::default();
+        p.attachables.insert("minecraft:fishing_rod".into(), def("players"));
+        p.attachables_for.push(("minecraft:fishing_rod".into(), "!q.is_owner_identifier_any('minecraft:player','minecraft:villager_v2')".into(), def("others")));
+        assert_eq!(p.attachable_of("minecraft:fishing_rod", "minecraft:drowned").unwrap().identifier, "others");
+        assert_eq!(p.attachable_of("minecraft:fishing_rod", "minecraft:villager_v2").unwrap().identifier, "players");
+        assert!(p.attachable_of("minecraft:stick", "minecraft:drowned").is_none());
+    }
 }

@@ -8,10 +8,15 @@ Writes into horizon-mod/assets/actions_and_stuff/:
                        and volume, attenuation from the event's max_distance.
   sounds/oreville/...  A&S's own .ogg files.
   ans/sounds.json      event -> Java mixer category (player, neutral, hostile, block...).
+  ans/voices.json      the game's own mob sounds that the pack's sounds.json mutes or swaps
+                       (read by src/voices.rs): {"entities": {mob: {"events", "key", "map"}},
+                       "named": {Java event: ...}}, each event null (silence) or
+                       [Java event, volume, lowest pitch, highest pitch].
 Sounds that name Bedrock's vanilla files (`sounds/step/stone1`) point at Java's own
 (`minecraft:step/stone1`, `armor/` -> `item/armor/`); one Java doesn't have is dropped.
 """
 import glob
+import importlib.util
 import json
 import os
 import shutil
@@ -41,6 +46,91 @@ def java_sounds():
 
 def event_name(e):
     return e.lower().replace(":", ".")
+
+
+# Bedrock's names for what Java calls otherwise. The voices part of this script was rebuilt
+# from the voices.json of an earlier build: what it can't translate is left as the game has it
+# and printed, never guessed.
+EVENTS = {"mad": "angry", "fuse": "primed"}
+MOBS = {"polarbear": "polar_bear"}
+LAST = {"say": "ambient", "idle": "ambient", "hit": "hurt"}
+VANILLA = {"mob.polarbear_baby.idle": "entity.polar_bear.ambient_baby"}
+NAMED = {"ignite": "item.flintandsteel.use"}
+
+
+def vanilla_event(sound):
+    """Java's event for a sound of Bedrock's own (`mob.zombie.say`), or None."""
+    if sound in VANILLA:
+        return VANILLA[sound]
+    parts = sound.split(".")
+    if len(parts) != 3 or parts[0] != "mob":
+        return None
+    return f"entity.{MOBS.get(parts[1], parts[1])}.{LAST.get(parts[2], parts[2])}"
+
+
+def pitches(p):
+    return [p[0], p[-1]] if isinstance(p, list) and p else [p, p]
+
+
+def voice_events(block, defs, volume, pitch, left):
+    """A block's events as voices.rs reads them, by Java event name."""
+    volume, pitch = block.get("volume", volume), block.get("pitch", pitch)
+    out = {}
+    for name, e in (block.get("events") or {}).items():
+        e = e if isinstance(e, dict) else {"sound": e}
+        sound = e.get("sound") or ""
+        if not sound:
+            out[EVENTS.get(name, name)] = None
+            continue
+        if sound in defs or sound.startswith("oreville_ans:"):
+            to = "actions_and_stuff:" + event_name(sound)
+        else:
+            to = vanilla_event(sound)
+            if not to:
+                left.add(sound)
+                continue
+            to = "minecraft:" + to
+        v = e.get("volume", volume)
+        v = v[0] if isinstance(v, list) and v else v
+        out[EVENTS.get(name, name)] = [to, float(v), *pitches(e.get("pitch", pitch))]
+    return out
+
+
+def write_voices(defs):
+    path = os.path.join(PACK, "sounds.json")
+    sounds = {}
+    if os.path.isfile(path):
+        # The pack's JSON may hold comments: read it as the other bundler does.
+        spec = importlib.util.spec_from_file_location("bundle_pack", os.path.join(ROOT, "tools", "bundle_pack.py"))
+        bundle_pack = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bundle_pack)
+        sounds = bundle_pack.read_json(path)
+    else:
+        print("warning: the pack has no sounds.json: mobs keep the game's own sounds")
+    entities, named, left = {}, {}, set()
+    for mob, block in ((sounds.get("entity_sounds") or {}).get("entities") or {}).items():
+        mob = mob.removeprefix("minecraft:")
+        volume, pitch = block.get("volume", 1.0), block.get("pitch", 1)
+        events = voice_events(block, defs, volume, pitch, left)
+        if mob == "parrot":
+            # Java plays these as sounds of their own, not as the parrot's.
+            for k in [k for k in events if k.startswith("imitate.")]:
+                named["entity.parrot." + k] = events.pop(k)
+        voice = {"events": events}
+        variants = block.get("variants") or {}
+        if variants.get("key") and variants.get("map"):
+            voice["key"] = variants["key"]
+            voice["map"] = {str(k): voice_events(b, defs, volume, pitch, left) for k, b in variants["map"].items()}
+        if events or "map" in voice:
+            entities[mob] = voice
+    for name, e in voice_events(sounds.get("individual_event_sounds") or {}, defs, 1.0, 1, left).items():
+        java = NAMED.get(name, name)
+        if java.startswith("item.") and e and e[0].startswith("actions_and_stuff:"):
+            named[java] = e
+    with open(os.path.join(OUT, "ans", "voices.json"), "w", encoding="utf-8") as f:
+        json.dump({"entities": entities, "named": named}, f, separators=(",", ":"))
+    print(f"{len(entities)} mobs' own sounds, {len(named)} other sounds"
+          + (f"; left as the game has them: {', '.join(sorted(left))}" if left else ""))
 
 
 def main():
@@ -102,6 +192,7 @@ def main():
     os.makedirs(os.path.join(OUT, "ans"), exist_ok=True)
     with open(os.path.join(OUT, "ans", "sounds.json"), "w", encoding="utf-8") as f:
         json.dump(cats, f, separators=(",", ":"))
+    write_voices(defs)
     print(f"{len(events)} sound events, {len(copied)} files copied, {dropped} sounds dropped "
           f"({len(java)} Java sounds found)")
 

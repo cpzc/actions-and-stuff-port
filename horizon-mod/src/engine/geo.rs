@@ -28,6 +28,8 @@ pub struct Cube {
     pub pivot: [f32; 3],
     /// Degrees, already in Blockbench's sign convention.
     pub rotation: [f32; 3],
+    /// `rotation` about `pivot`, worked out once.
+    pub turn: Option<Mat4>,
     /// north, east, south, west, up, down.
     pub faces: [Option<Face>; 6],
 }
@@ -60,6 +62,9 @@ pub struct Bone {
     /// Molang that names the bone of the wearer this bone follows (attachables).
     pub binding: Option<String>,
     pub cubes: Vec<Cube>,
+    /// Its cubes have negative sizes: their faces look inward (A&S's rims, seen only where they
+    /// stick out from behind the model).
+    pub inside_out: bool,
     pub texture_meshes: Vec<TextureMesh>,
 }
 
@@ -70,6 +75,8 @@ pub struct Geometry {
     pub texture_height: f32,
     pub bones: Vec<Bone>,
     pub by_key: HashMap<String, usize>,
+    /// Lowercase name to its bone, place and turn (model pixels, degrees).
+    pub locators: HashMap<String, (usize, [f32; 3], [f32; 3])>,
 }
 
 pub const NORTH: usize = 0;
@@ -148,15 +155,13 @@ fn parse_cube(c: &Json, bone_mirror: bool) -> Option<Cube> {
     // Bedrock x runs the other way: [x, x + w] becomes [-(x + w), -x].
     let from = [-(origin[0] + size[0]) - inflate, origin[1] - inflate, origin[2] - inflate];
     let to = [-origin[0] + inflate, origin[1] + size[1] + inflate, origin[2] + size[2] + inflate];
-    // A negative size (A&S uses many) or a shrinking inflate can turn a box inside out: keep
-    // `from` the low corner so every face still faces outward.
-    let (from, to) = (
-        [from[0].min(to[0]), from[1].min(to[1]), from[2].min(to[2])],
-        [from[0].max(to[0]), from[1].max(to[1]), from[2].max(to[2])],
-    );
+    // A negative size turns the box inside out, and its negative inflate makes it larger: as
+    // written, since that is how A&S makes its rims.
     let p = v3(c.get("pivot")).unwrap_or([0.0; 3]);
     let r = v3(c.get("rotation")).unwrap_or([0.0; 3]);
-    Some(Cube { from, to, pivot: [-p[0], p[1], p[2]], rotation: [-r[0], -r[1], r[2]], faces })
+    let (pivot, rotation) = ([-p[0], p[1], p[2]], [-r[0], -r[1], r[2]]);
+    let turn = (rotation != [0.0; 3]).then(|| Mat4::euler_zyx(rotation));
+    Some(Cube { from, to, pivot, rotation, turn, faces })
 }
 
 impl Geometry {
@@ -179,7 +184,7 @@ impl Geometry {
             let mirror = b.get("mirror").and_then(Json::as_bool).unwrap_or(false);
             let p = v3(b.get("pivot")).unwrap_or([0.0; 3]);
             let r = v3(b.get("rotation")).unwrap_or([0.0; 3]);
-            let cubes = b
+            let cubes: Vec<Cube> = b
                 .get("cubes")
                 .and_then(Json::as_array)
                 .into_iter()
@@ -207,6 +212,11 @@ impl Geometry {
                     })
                 })
                 .collect();
+            for (name, l) in b.get("locators").and_then(Json::as_object).into_iter().flat_map(|m| m.iter()) {
+                let at = v3(Some(l)).or_else(|| v3(l.get("offset"))).unwrap_or([0.0; 3]);
+                let r = v3(l.get("rotation")).unwrap_or([0.0; 3]);
+                g.locators.insert(name.to_ascii_lowercase(), (g.bones.len(), [-at[0], at[1], at[2]], [-r[0], -r[1], r[2]]));
+            }
             g.by_key.insert(key.clone(), g.bones.len());
             g.bones.push(Bone {
                 name: name.to_string(),
@@ -215,6 +225,7 @@ impl Geometry {
                 pivot: [-p[0], p[1], p[2]],
                 rotation: [-r[0], -r[1], r[2]],
                 binding: b.get("binding").and_then(Json::as_str).map(str::to_string),
+                inside_out: cubes.iter().any(|c| (0..3).filter(|&i| c.from[i] > c.to[i] + 1e-4).count() % 2 == 1),
                 cubes,
                 texture_meshes,
             });
@@ -246,6 +257,12 @@ impl Geometry {
             }
         }
         out
+    }
+
+    /// Locator `key`'s frame in model pixels, from the posed bones' matrices.
+    pub fn locator(&self, mats: &[Mat4], key: &str) -> Option<Mat4> {
+        let (bone, at, rot) = self.locators.get(key)?;
+        Some(mats.get(*bone)?.mul(&Mat4::translate(*at)).mul(&Mat4::euler_zyx(*rot)))
     }
 
     /// Each bone's model matrix in Blockbench pixel space, for `pose`, parents before children.
@@ -287,13 +304,14 @@ impl Geometry {
                 out.resize(g.bones.len(), Mat4::IDENTITY);
             }
             out[i] = match (t.is_some_and(|t| t.relative), ent) {
-                // `relative_to: {rotation: "entity"}`: the parents still carry the pivot (and
-                // their scale, so parts A&S hides at scale 0 stay hidden), but the bone's turn is
-                // its own rotation in the entity's frame, not stacked on theirs.
+                // `relative_to: {rotation: "entity"}`: the parents still carry the pivot, but the
+                // bone's turn is its own in the entity's frame, and their scale is lost with their
+                // turn (A&S gives such a bone its parent's scale again: a torch's flame, a baby
+                // husk's head). One under a part scaled to nothing stays hidden.
                 (true, Some((e, e_inv))) => {
                     let up = e.mul(&parent);
                     let at = up.point(add(anim_pos, b.pivot));
-                    let s = up.axis_scales();
+                    let s = if parent.axis_scales().iter().all(|s| *s < 1e-6) { [0.0; 3] } else { e.axis_scales() };
                     let world = Mat4::translate(at)
                         .mul(&Mat4::euler_zyx(rot))
                         .mul(&Mat4::scale([s[0] * anim_scale[0], s[1] * anim_scale[1], s[2] * anim_scale[2]]))
@@ -322,48 +340,60 @@ impl Geometry {
     /// in texture pixels. Bones the pose hides with a zero scale still emit (degenerate) quads.
     pub fn mesh(&self, pose: &Pose, emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4])) {
         let mats = self.bone_matrices(pose);
-        self.mesh_each(&mats, |_| false, emit);
+        self.mesh_each(&mats, |_| false, |p| p, emit);
     }
 
     /// `mesh` with the bone matrices already worked out (`bone_matrices`), leaving out the
     /// bones `skip` names and those scaled to nothing (A&S hides parts by scaling them to 0;
     /// their faces would be points).
     pub fn mesh_with(&self, mats: &[Mat4], skip: impl Fn(usize) -> bool, emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4])) {
+        self.mesh_placed(mats, skip, |p| p, emit);
+    }
+
+    /// `mesh_with` with every corner put through `place`, once for the faces that share it.
+    pub fn mesh_placed(&self, mats: &[Mat4], skip: impl Fn(usize) -> bool, place: impl Fn([f32; 3]) -> [f32; 3], emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4])) {
         self.mesh_each(mats, |bi| {
             let m = &mats[bi].0;
             skip(bi) || (0..3).all(|c| m[c][0].abs() < 1e-6 && m[c][1].abs() < 1e-6 && m[c][2].abs() < 1e-6)
-        }, emit);
+        }, place, emit);
     }
 
-    fn mesh_each(&self, mats: &[Mat4], skip: impl Fn(usize) -> bool, mut emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4])) {
+    fn mesh_each(&self, mats: &[Mat4], skip: impl Fn(usize) -> bool, place: impl Fn([f32; 3]) -> [f32; 3], mut emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4])) {
+        // A face's corners by whether each lies at `to` along x (1), y (2) and z (4).
+        const CORNERS: [[usize; 4]; 6] = {
+            let mut c = [[0; 4]; 6];
+            c[NORTH] = [3, 1, 0, 2];
+            c[SOUTH] = [6, 4, 5, 7];
+            c[EAST] = [7, 5, 1, 3];
+            c[WEST] = [2, 0, 4, 6];
+            c[UP] = [2, 6, 7, 3];
+            c[DOWN] = [4, 0, 1, 5];
+            c
+        };
         for (bi, b) in self.bones.iter().enumerate() {
             if b.cubes.is_empty() || skip(bi) {
                 continue;
             }
             for c in &b.cubes {
-                let m = if c.rotation == [0.0; 3] {
-                    mats[bi]
-                } else {
-                    mats[bi]
+                let m = match &c.turn {
+                    None => mats[bi],
+                    Some(turn) => mats[bi]
                         .mul(&Mat4::translate(c.pivot))
-                        .mul(&Mat4::euler_zyx(c.rotation))
-                        .mul(&Mat4::translate(neg(c.pivot)))
+                        .mul(turn)
+                        .mul(&Mat4::translate(neg(c.pivot))),
                 };
                 let (f, t) = (c.from, c.to);
+                let at: [[f32; 3]; 8] = std::array::from_fn(|i| {
+                    let side = |k: usize| if i >> k & 1 == 1 { t[k] } else { f[k] };
+                    place(m.point([side(0), side(1), side(2)]))
+                });
                 for (fi, face) in c.faces.iter().enumerate() {
                     let Some(face) = face else { continue };
-                    let q = match fi {
-                        NORTH => [[t[0], t[1], f[2]], [t[0], f[1], f[2]], [f[0], f[1], f[2]], [f[0], t[1], f[2]]],
-                        SOUTH => [[f[0], t[1], t[2]], [f[0], f[1], t[2]], [t[0], f[1], t[2]], [t[0], t[1], t[2]]],
-                        EAST => [[t[0], t[1], t[2]], [t[0], f[1], t[2]], [t[0], f[1], f[2]], [t[0], t[1], f[2]]],
-                        WEST => [[f[0], t[1], f[2]], [f[0], f[1], f[2]], [f[0], f[1], t[2]], [f[0], t[1], t[2]]],
-                        UP => [[f[0], t[1], f[2]], [f[0], t[1], t[2]], [t[0], t[1], t[2]], [t[0], t[1], f[2]]],
-                        _ => [[f[0], f[1], t[2]], [f[0], f[1], f[2]], [t[0], f[1], f[2]], [t[0], f[1], t[2]]],
-                    };
+                    let q = CORNERS[fi];
                     // A quarter turn clockwise: each corner shows the texture corner the one
                     // after it would (Blockbench's `updateUV`: top left takes bottom left's UV).
                     let q = if face.quarter == 1 { [q[3], q[0], q[1], q[2]] } else { q };
-                    emit(bi, q.map(|p| m.point(p)), face.uv);
+                    emit(bi, q.map(|i| at[i]), face.uv);
                 }
             }
         }
@@ -373,8 +403,12 @@ impl Geometry {
 impl Geometry {
     /// The posed texture meshes: one quad each, with corners in a model face's order, the full
     /// texture's UV rectangle in texture pixels, and the short texture name the mesh asks for.
-    pub fn texture_meshes(&self, pose: &Pose, mut emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4], &str)) {
-        let mats = self.bone_matrices(pose);
+    pub fn texture_meshes(&self, pose: &Pose, emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4], &str, [f32; 3])) {
+        self.texture_meshes_with(&self.bone_matrices(pose), emit);
+    }
+
+    /// `texture_meshes` with the bone matrices already worked out (`bone_matrices`).
+    pub fn texture_meshes_with(&self, mats: &[Mat4], mut emit: impl FnMut(usize, [[f32; 3]; 4], [f32; 4], &str, [f32; 3])) {
         let (w, h) = (self.texture_width, self.texture_height);
         for (bi, b) in self.bones.iter().enumerate() {
             for m in &b.texture_meshes {
@@ -395,7 +429,10 @@ impl Geometry {
                 let t = |u: f32, v: f32| [-u - lp[0], -lp[1], v - lp[2]];
                 // Corners in a model face's order: top-left, bottom-left, bottom-right, top-right.
                 let q = [t(0.0, 0.0), t(0.0, h), t(w, h), t(w, 0.0)];
-                emit(bi, q.map(|p| quad.point(p)), [0.0, 0.0, w, h], &m.texture);
+                // Bedrock makes the sprite one unit thick, from its plane towards its front: A&S
+                // puts tools at depth 0.5 and thickens their outlines about 0.
+                let (o, d) = (quad.point([0.0; 3]), quad.point([0.0, -1.0, 0.0]));
+                emit(bi, q.map(|p| quad.point(p)), [0.0, 0.0, w, h], &m.texture, [0, 1, 2].map(|k| d[k] - o[k]));
             }
         }
     }
@@ -506,6 +543,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sprites_are_thick_about_the_bone() {
+        let j = crate::json::from_str(
+            r#"{"format_version":"1.16.0","minecraft:geometry":[{"description":{"identifier":"geometry.s","texture_width":16,"texture_height":16},
+            "bones":[{"name":"sword","pivot":[0,0,0],"texture_meshes":[{"texture":"default","position":[-11.31,-11.31,0.5],"rotation":[-90,0,-45]}]}]}]}"#,
+        )
+        .unwrap();
+        let mut n = 0;
+        Geometry::parse_file(&j)[0].texture_meshes(&Pose::default(), |_, c, _, _, d| {
+            n += 1;
+            for p in c {
+                assert!((p[2] - 0.5).abs() < 1e-3 && (p[2] + d[2] + 0.5).abs() < 1e-3, "{p:?} {d:?}");
+            }
+            // Towards the front: down, then right.
+            let (a, b) = (add(c[1], neg(c[0])), add(c[3], neg(c[0])));
+            let f = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            assert!(f[2] * d[2] > 0.0);
+        });
+        assert_eq!(n, 1);
+    }
+
+    #[test]
     fn box_uv_and_flip() {
         let j = crate::json::from_str(
             r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.t","texture_width":64,"texture_height":32},
@@ -523,6 +581,27 @@ mod tests {
         let mut n = 0;
         g.mesh(&Pose::default(), |_, _, _| n += 1);
         assert_eq!(n, 6);
+    }
+
+    #[test]
+    fn negative_sizes_face_inward() {
+        let j = crate::json::from_str(
+            r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.n"},
+            "bones":[{"name":"rim","cubes":[{"origin":[4,8,4],"size":[-8,-8,-8],"inflate":-0.5,"uv":[0,0]}]},
+                     {"name":"box","cubes":[{"origin":[-4,0,-4],"size":[8,8,8],"uv":[0,0]}]}]}]}"#,
+        )
+        .unwrap();
+        let g = &Geometry::parse_file(&j)[0];
+        assert!(g.bones[0].inside_out && !g.bones[1].inside_out);
+        g.mesh(&Pose::default(), |b, q, _| {
+            let d = |i: usize| [0, 1, 2].map(|k| q[i][k] - q[0][k]);
+            let (a, c) = (d(1), d(3));
+            let n = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+            let out: f32 = (0..3).map(|k| n[k] * (q[0][k] + q[2][k] - if k == 1 { 8.0 } else { 0.0 })).sum();
+            assert_eq!(out < 0.0, b == 0);
+            // The rim is half a pixel larger all round.
+            assert!(q.iter().flatten().any(|v| (v.abs() - if b == 0 { 4.5 } else { 4.0 }).abs() < 1e-5));
+        });
     }
 
     #[test]
@@ -584,8 +663,13 @@ mod tests {
         let pv = p.point([0.0, 10.0, 0.0]);
         assert!(near(p.point([0.0, 11.0, 0.0]), [pv[0], pv[1] + 1.0, pv[2]]));
         assert!(near(pv, root.mul(&m[body]).point([0.0, 10.0, 0.0])));
-        // Scaled to nothing by a parent: still nothing.
+        // A parent's scale moves the pivot, not the size.
         pose.entity_root = None;
+        pose.bones.get_mut("body").unwrap().scale = [3.0; 3];
+        let m = g.bone_matrices(&pose);
+        let (a, b) = (m[head].point([0.0, 10.0, 0.0]), m[head].point([0.0, 11.0, 0.0]));
+        assert!(near(a, m[body].point([0.0, 10.0, 0.0])) && near(b, [a[0], a[1] + 1.0, a[2]]));
+        // Scaled to nothing by a parent: still nothing.
         pose.bones.get_mut("body").unwrap().scale = [0.0; 3];
         let m = g.bone_matrices(&pose);
         assert!(near(m[head].point([0.0, 11.0, 0.0]), m[head].point([0.0, 10.0, 0.0])));

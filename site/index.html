@@ -399,7 +399,7 @@
     <li class="glass wide">
       <div><span class="n" aria-hidden="true">6</span><h3>Press Play and wait</h3>
         <p>Before the first start, the launcher compiles the mod on your computer. <b>This can take 15 minutes or more on a slow or busy PC.</b> Leave the launcher open and let it finish.</p>
-        <p>To check that it works, hold a sword in first person. It should be 3D and move as you look around.</p></div>
+        <p>To check that it works, hold a sword and press F5. Your character should stand with its feet apart and the sword held out to the side.</p></div>
     </li>
   </ol>
 
@@ -765,7 +765,7 @@ $("out-mod").addEventListener("change", refreshGo);
 $("out-rp").addEventListener("change", refreshGo);
 window.addEventListener("beforeunload", (e) => { if (!$("s-work").hidden) e.preventDefault(); });
 
-// Install steps: name the chosen version the way the launcher does ("Dec 24 update", ee172b7).
+// Install steps: name the chosen version the way the launcher does ("Dec 25 update", 0342a42).
 // The version picker rewrites .vname on every change, so follow that.
 function updateInstallVersion() {
   const v = currentVersion();
@@ -773,6 +773,7 @@ function updateInstallVersion() {
   const code = v.horizon.slice(0, 7);
   for (const el of document.querySelectorAll(".vlaunch")) el.textContent = day + " update";
   document.querySelector(".vcode").textContent = ` (Minecraft ${v.game}, code ${code})`;
+  // The picture has Dec 24 (ee172b7) ticked: for any other version it is only an example.
   document.querySelector(".vexample").textContent = code === "ee172b7"
     ? "Pick the version you built for, not Latest."
     : `Example. For your build, pick ${day} update (${code}) instead.`;

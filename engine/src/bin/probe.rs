@@ -51,7 +51,7 @@ fn main() {
                     n += 1;
                 }
             });
-            geo.texture_meshes(&pose, |b, corners, uv, short| {
+            geo.texture_meshes(&pose, |b, corners, uv, short, _| {
                 if !d.hidden.contains(&geo.bones[b].key) {
                     println!("    plate {short} uv {uv:?} corners {corners:.2?}");
                     n += 1;

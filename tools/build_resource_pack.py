@@ -690,6 +690,8 @@ class Build:
             m[f"bundle_{c}_open_front"] = f"{c}_bundle_open_front"
         for k, v in m.items():
             put_item(f"items/{k}.png", v)
+        # A&S's cast rod is blank (its model is the attachable's); Bedrock's hotbar keeps the uncast one.
+        put_item("items/fishing_rod_uncast.png", "fishing_rod_cast")
 
         # 1c. sub-folders
         for rel, _ in A.listdir("items/candles"):
@@ -882,7 +884,12 @@ class Build:
             bamboo_stem="bamboo_stalk", bamboo_leaf="bamboo_large_leaves", bamboo_small_leaf="bamboo_small_leaves", bamboo_sapling="bamboo_stage0",
             fletcher_table_side1="fletching_table_front", fletcher_table_side2="fletching_table_side", fletcher_table_top="fletching_table_top",
             stonecutter2_saw="stonecutter_saw", stonecutter2_bottom="stonecutter_bottom", stonecutter2_side="stonecutter_side", stonecutter2_top="stonecutter_top",
-            big_dripleaf_side1="big_dripleaf_side", pale_hanging_moss_middle="pale_hanging_moss",
+            big_dripleaf_side1="big_dripleaf_side", big_dripleaf_side2="big_dripleaf_tip",
+            shelf_mushroom_small="shelf_mushroom_stage0", shelf_mushroom_large="shelf_mushroom_stage1",
+            **{f"dried_ghast_state_{i + 1}_{a}": f"dried_ghast_hydration_{i}_{j}" for i in range(4) for a, j in (
+                ("front", "north"), ("back", "south"), ("left", "west"), ("right", "east"),
+                ("top", "top"), ("bottom", "bottom"), ("tentacles", "tentacles"))},
+            pale_hanging_moss_middle="pale_hanging_moss",
             creaking_heart_side_inactive="creaking_heart", creaking_heart_side_active="creaking_heart_awake", creaking_heart_side_dormant="creaking_heart_dormant",
             creaking_heart_top_inactive="creaking_heart_top", creaking_heart_top_active="creaking_heart_top_awake",
             trial_spawner_side="trial_spawner_side_inactive", trial_spawner_top="trial_spawner_top_inactive", trial_spawner_top_open="trial_spawner_top_ejecting_reward",
@@ -950,6 +957,10 @@ class Build:
             if J.exists(java_rel + ".mcmeta"):
                 self.copy_java(java_rel + ".mcmeta", "assets/minecraft/" + java_rel + ".mcmeta")
             self.world_n += 1
+        for t in ("copper", "diamond", "gold", "iron", "netherite", "stone", "wood"):
+            put_world(f"entity/spear/{t}_spear.png", f"textures/item/{dict(gold='golden', wood='wooden').get(t, t)}_spear_in_hand.png")
+        put_world("entity/spyglass.png", "textures/item/spyglass_model.png")
+        put_world("particle/shelf_mushroom_particle.png", "textures/block/shelf_mushroom_particle.png")
         put_world("environment/sun.png", "textures/environment/celestial/sun.png")
         put_world("environment/end_flash.png", "textures/environment/celestial/end_flash.png")
         put_world("environment/end_sky.png", "textures/environment/end_sky.png")
@@ -1007,6 +1018,19 @@ class Build:
         copy_ent("entity/shulker/shulker_undyed.png", "textures/entity/shulker/shulker.png")
         copy_ent("entity/bell/bell.png", "textures/entity/bell/bell_body.png")
         copy_ent("entity/banner/banner_base.png", "textures/entity/banner/banner_base.png")
+        # conduit: Bedrock keeps its parts with the blocks; the base is only the box's unfolded faces
+        base_ = A.maybe("blocks/conduit_base.png")
+        if base_ and J.exists("textures/entity/conduit/base.png"):
+            jw, jh = J.size("textures/entity/conduit/base.png")
+            if base_.w <= jw and base_.h <= jh:
+                whole = blank(jw, jh)
+                put(whole, base_, 0, 0)
+                save_ent(whole, "textures/entity/conduit/base.png")
+        for src, java in (("cage", "cage"), ("closed", "closed_eye"), ("open", "open_eye"), ("wind_horizontal", "wind"), ("wind_vertical", "wind_vertical")):
+            java = f"textures/entity/conduit/{java}.png"
+            copy_ent(f"blocks/conduit_{src}.png", java)
+            if J.exists(java + ".mcmeta"):
+                self.copy_java(java + ".mcmeta", f"assets/minecraft/{java}.mcmeta")
         copy_ent("blocks/decorated_pot_base.png", "textures/entity/decorated_pot/decorated_pot_base.png")
         copy_ent("blocks/decorated_pot_side.png", "textures/entity/decorated_pot/decorated_pot_side.png")
 

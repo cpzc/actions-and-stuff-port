@@ -9,5 +9,164 @@ capabilities = ["registries"]
 
 [native]
 game = "26.4.1"
-horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+horizon = "b7fad5b4222906033b3a3621924169e9256b1eee"
 mixins = "4b21053b491513f3991272cca1898e39889de06c"
+
+# Changes to the game's own functions, where no hook reaches (src/mixins/, src/patches.rs).
+# They fit only the Horizon build pinned above.
+
+[[native.mixin]]
+id = "add_particle"
+target = "horizon_client_render::particles::ParticleEngine::add_with"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/add_particle.rs"
+bindings = [
+    { name = "engine", ty = "&mut ParticleEngine", value = "&mut *self" },
+    { name = "options", ty = "&ParticleOptions", value = "options" },
+    { name = "p", ty = "[f64; 3]", value = "p" },
+    { name = "v", ty = "[f64; 3]", value = "v" },
+    { name = "override_limiter", ty = "bool", value = "override_limiter" },
+]
+
+[[native.mixin]]
+id = "block_bits"
+target = "horizon_client_render::particles::ParticleEngine::add_with"
+kind = "AFTER_CALL"
+result = "()"
+selector = "self.create"
+require = 1
+ordinal = 0
+helper = "src/mixins/block_bits.rs"
+bindings = [
+    { name = "engine", ty = "&mut ParticleEngine", value = "&mut *self" },
+    { name = "options", ty = "&ParticleOptions", value = "options" },
+]
+
+[[native.mixin]]
+id = "crack_bits"
+target = "horizon_client::game::block_particles::Game<'_>::crack_particle"
+kind = "MODIFY_ARG"
+selector = "self.particles.push"
+require = 1
+ordinal = 0
+argument = 0
+helper = "src/mixins/crack_bits.rs"
+bindings = [{ name = "bit", ty = "Particle", value = "$value" }]
+
+[[native.mixin]]
+id = "destroy_bits"
+target = "horizon_client::game::block_particles::Game<'_>::destroy_particles"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/destroy_bits.rs"
+bindings = [
+    { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+    { name = "pos", ty = "[i32; 3]", value = "pos" },
+    { name = "state", ty = "BlockStateId", value = "state" },
+]
+
+[[native.mixin]]
+id = "dead_body"
+target = "horizon_client::game::perspective::Game<'_>::player_model_shown"
+kind = "RETURN"
+helper = "src/mixins/dead_body.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "&*self" },
+    { name = "shown", ty = "bool", value = "$value" },
+]
+
+[[native.mixin]]
+id = "stands"
+target = "horizon_client::game::native_hooks::client_tick_post::Game<'_>::native_client_tick_post"
+kind = "HEAD"
+helper = "src/mixins/stands.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "orb_taken"
+target = "horizon_client::game::pickups::Game<'_>::add_pickup_toward"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/orb_taken.rs"
+bindings = [{ name = "taken", ty = "&Taken", value = "&taken" }]
+
+[[native.mixin]]
+id = "landing"
+target = "horizon_client::game::lan_particles::Game<'_>::landing_dust"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/landing.rs"
+bindings = [
+    { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+    { name = "speed", ty = "f64", value = "speed" },
+]
+
+[[native.mixin]]
+id = "warden_dig"
+target = "horizon_client::game::sculk::Game<'_>::warden_dig_particles"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/warden_dig.rs"
+bindings = []
+
+[[native.mixin]]
+id = "thrown_item"
+target = "horizon_client::game::thrown_item_draw::Game<'_>::thrown_item_geometry"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/thrown_item.rs"
+bindings = [{ name = "thing", ty = "&horizon_client::projectiles::Projectile", value = "a" }]
+
+[[native.mixin]]
+id = "dragon"
+target = "horizon_client::game::dragon::Game<'_>::dragon_geometry"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/dragon.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "&*self" },
+    { name = "d", ty = "&Dragon", value = "d" },
+    { name = "camera", ty = "glam::DVec3", value = "camera" },
+    { name = "alpha", ty = "f64", value = "alpha" },
+    { name = "out", ty = "&mut Vec<Vertex>", value = "&mut *out" },
+    { name = "additive", ty = "&mut Vec<Vertex>", value = "&mut *additive" },
+]
+
+[[native.mixin]]
+id = "death_poof"
+target = "horizon_client::game::creatures::Game<'_>::death_poof"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/death_poof.rs"
+bindings = []
+
+[[native.mixin]]
+id = "stand_kept"
+target = "horizon_client::game::armor_stands::Game<'_>::kept_armor_stand"
+kind = "HEAD"
+helper = "src/mixins/stand_kept.rs"
+bindings = [{ name = "at", ty = "glam::Vec3", value = "at" }]
+
+[[native.mixin]]
+id = "stand_posed"
+target = "horizon_client::game::armor_stands::Game<'_>::armor_stand_vertices"
+kind = "HEAD"
+helper = "src/mixins/stand_posed.rs"
+bindings = [{ name = "base", ty = "glam::Mat4", value = "base" }]
+
+[[native.mixin]]
+id = "stand_items"
+target = "horizon_client::game::armor_stands::Game<'_>::armor_stand_items"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/stand_items.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "self" },
+    { name = "a", ty = "&ArmorStand", value = "a" },
+    { name = "anchor", ty = "&dyn Fn(&str) -> Option<glam::Mat4>", value = "anchor" },
+    { name = "light", ty = "u32", value = "light" },
+    { name = "far", ty = "bool", value = "far" },
+    { name = "skin", ty = "&mut Option<&mut horizon_client::mobs::skin::Skin>", value = "&mut skin" },
+    { name = "out", ty = "&mut Vec<Vertex>", value = "&mut *out" },
+]

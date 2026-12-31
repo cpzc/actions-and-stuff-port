@@ -13,8 +13,12 @@ pub struct State {
     pub transitions: Vec<(String, Arc<Program>)>,
     pub on_entry: Vec<Arc<Program>>,
     pub on_exit: Vec<Arc<Program>>,
+    /// Seconds this state takes to fade out once it is left.
     pub blend_transition: f64,
-    /// `blend_via_shortest_path`: a cross-fade into this state turns each rotation the short
+    /// A `blend_transition` given as a curve: the weight of the state being left, by time.
+    /// Empty for a plain number of seconds.
+    pub blend_curve: Vec<(f64, f64)>,
+    /// `blend_via_shortest_path`: the cross-fade out of this state turns each rotation the short
     /// way round (350 to 10 passes through 0, not 180).
     pub shortest: bool,
     /// Sounds and particles started on entering the state.
@@ -26,6 +30,20 @@ pub struct Controller {
     pub id: String,
     pub initial: usize,
     pub states: Vec<State>,
+}
+
+impl State {
+    /// How much of the next state shows `elapsed` seconds after leaving this one, 0 to 1.
+    pub fn fade_in(&self, elapsed: f64, length: f64) -> f64 {
+        let c = &self.blend_curve;
+        let i = c.partition_point(|(t, _)| *t <= elapsed);
+        let left = match (i.checked_sub(1).map(|i| c[i]), c.get(i)) {
+            (Some((t0, a)), Some((t1, b))) => a + (b - a) * (elapsed - t0) / (t1 - t0),
+            (Some((_, v)), None) | (None, Some(&(_, v))) => v,
+            (None, None) => 1.0 - elapsed / length,
+        };
+        (1.0 - left).clamp(0.0, 1.0)
+    }
 }
 
 impl Controller {
@@ -54,9 +72,17 @@ impl Controller {
                     on_entry: scripts(s.get("on_entry"), c),
                     on_exit: scripts(s.get("on_exit"), c),
                     effects: {
-                        let mut e = crate::anim::effects(s.get("sound_effects"), true);
-                        e.extend(crate::anim::effects(s.get("particle_effects"), false));
+                        let mut e = crate::anim::effects(s.get("sound_effects"), true, c);
+                        e.extend(crate::anim::effects(s.get("particle_effects"), false, c));
                         e
+                    },
+                    blend_curve: match s.get("blend_transition") {
+                        Some(Json::Object(o)) => {
+                            let mut c: Vec<(f64, f64)> = o.iter().filter_map(|(k, v)| Some((k.trim().parse().ok()?, v.as_f64()?))).collect();
+                            c.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            c
+                        }
+                        _ => Vec::new(),
                     },
                     shortest: s.get("blend_via_shortest_path").and_then(Json::as_bool).unwrap_or(false),
                     blend_transition: match s.get("blend_transition") {
@@ -120,4 +146,22 @@ pub(crate) fn scripts(v: Option<&Json>, c: &Compiler) -> Vec<Arc<Program>> {
         .filter(|s| !s.is_empty() && !s.starts_with('@') && !s.starts_with('/'))
         .map(|s| c.compile(s))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fade_follows_its_curve() {
+        let j = crate::json::from_str(r#"{"states":{"a":{"blend_transition":{"0.0":1,"0.1":0.5,"0.5":0}},"b":{"blend_transition":0.4}}}"#).unwrap();
+        let c = Controller::parse("c", &j, &Compiler::default());
+        let at = |s: &str, t: f64| {
+            let s = &c.states[c.state_index(s).unwrap()];
+            s.fade_in(t, s.blend_transition)
+        };
+        for (s, t, want) in [("a", 0.0, 0.0), ("a", 0.05, 0.25), ("a", 0.1, 0.5), ("a", 0.3, 0.75), ("a", 0.5, 1.0), ("b", 0.1, 0.25), ("b", 0.4, 1.0)] {
+            assert!((at(s, t) - want).abs() < 1e-9, "{s} {t}");
+        }
+    }
 }

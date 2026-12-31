@@ -3,9 +3,11 @@
 mod eval;
 mod math;
 mod parser;
+mod vars;
 
-pub use eval::{equal, note_path, Env, FxHasher, FxMap, Host, Value, Vars};
+pub use eval::{equal, Env, FxHasher, FxMap, Host, Value};
 pub use parser::{parse, ParseError, Program};
+pub use vars::{sym, Name, Sym, Vars};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

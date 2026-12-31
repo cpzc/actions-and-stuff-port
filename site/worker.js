@@ -25,9 +25,15 @@ function load() {
 }
 
 // Points the mod at the chosen Horizon build: the [native] pin in horizon-mod.toml.
+let manifest; // as the repository has it, for a second build with another choice
 function pinHorizon(py, game, horizon, mixins) {
   const path = "/repo/horizon-mod/horizon-mod.toml";
-  let toml = py.FS.readFile(path, { encoding: "utf8" });
+  if (!manifest) manifest = py.FS.readFile(path, { encoding: "utf8" });
+  let toml = manifest;
+  // The changes to the game's own functions fit only the build the mod was written for. Without
+  // them the rest works the same; only what they add is missing.
+  const own = (toml.match(/^horizon\s*=\s*"([^"]*)"/m) || [])[1];
+  if (horizon && horizon !== own) toml = toml.replace(/\n\[\[native\.mixin\]\][\s\S]*$/, "\n");
   if (game) toml = toml.replace(/^game\s*=\s*"[^"]*"/m, `game = "${game}"`);
   if (horizon) toml = toml.replace(/^horizon\s*=\s*"[^"]*"/m, `horizon = "${horizon}"`);
   if (mixins) toml = toml.replace(/^mixins\s*=\s*"[^"]*"/m, `mixins = "${mixins}"`);

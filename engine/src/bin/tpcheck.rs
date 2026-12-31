@@ -333,6 +333,8 @@ fn main() {
         let swing = swing_at.map(|s| (g.s.t - s) / 0.3).filter(|p| (0.0..1.0).contains(p)).unwrap_or(0.0);
         r.set_var("attack_time", swing);
         r.set_var("variable.attack_time", swing);
+        r.set_var("is_holding_right", if g.held.is_empty() { 0.0 } else { 1.0 });
+        r.set_var("bob_animation", 1.0);
         pose = r.frame(&mut g, dt);
         actions_engine::runner::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
         draws = r.render(&mut g);

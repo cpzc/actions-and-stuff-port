@@ -195,7 +195,8 @@ def mojang_java_assets(game):
     to know which sounds exist."""
     out = os.path.join(WORK, "java", "assets", "minecraft")
     items_dir, sounds_dir = os.path.join(out, "textures", "item"), os.path.join(WORK, "java", "sounds")
-    if os.path.isdir(items_dir) and os.path.isdir(sounds_dir):
+    if (os.path.isdir(items_dir) and os.path.isdir(sounds_dir)
+            and os.path.isfile(os.path.join(out, "textures", "entity", "trident", "trident.png"))):
         return items_dir, sounds_dir
     versions = json.loads(fetch(MANIFEST_URL))["versions"]
     entry = next((v for v in versions if v["id"] == game), None)
@@ -208,10 +209,15 @@ def mojang_java_assets(game):
     jar = zipfile.ZipFile(io.BytesIO(fetch(client["url"], client["sha1"])))
     n = 0
     for name in jar.namelist():
-        for prefix, ext in (("assets/minecraft/textures/item/", ".png"), ("assets/minecraft/items/", ".json")):
+        for prefix, ext in (("assets/minecraft/textures/item/", ".png"), ("assets/minecraft/items/", ".json"),
+                            # What `lone_draws` in bundle_pack.py changes.
+                            ("assets/minecraft/models/item/trident", ".json"),
+                            ("assets/minecraft/models/item/pointed_dripstone", ".json"),
+                            ("assets/minecraft/textures/entity/trident/", ".png"),
+                            ("assets/minecraft/textures/entity/wither/", ".png")):
             rest = name[len(prefix):]
             if name.startswith(prefix) and name.endswith(ext) and "/" not in rest and rest:
-                dst = os.path.join(out, prefix[len("assets/minecraft/"):], rest)
+                dst = os.path.join(out, *name[len("assets/minecraft/"):].split("/"))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 with open(dst, "wb") as f:
                     f.write(jar.read(name))

@@ -212,6 +212,9 @@ def compile_check(args, index: Index, commit: str, sdk: dict, work: Path) -> tup
     mod = work / "mod" / commit
     shutil.rmtree(mod, ignore_errors=True)
     shutil.copytree(MOD_DIR, mod, ignore=shutil.ignore_patterns("target", ".horizon", "assets"))
+    register = mod / "src" / "register.rs"
+    if not register.exists():  # package_mod.py writes it from the pack, so it isn't in the repository
+        register.write_text('pub const DATA: &str = "{}";\n', encoding="utf-8")
     (mod / ".horizon" / "sdk").mkdir(parents=True)
     shutil.copytree(api, mod / ".horizon" / "sdk" / "api")
     if (api / "Cargo.lock").exists():  # the SDK's lock: same dependency versions as the launcher
