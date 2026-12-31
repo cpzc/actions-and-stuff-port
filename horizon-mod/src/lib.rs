@@ -48,6 +48,7 @@ mod mobs;
 mod register;
 mod settings;
 mod skies;
+mod skin;
 mod things;
 mod voices;
 
@@ -1467,6 +1468,7 @@ fn wear_own_skin(host: &dyn ClientHost) {
         }
         None => *cur = Some(sprite.to_string()),
     }
+    skin::wear(Some(sprite));
     SKIN_ON.store(true, Ordering::Relaxed);
 }
 
@@ -1487,6 +1489,7 @@ fn wear_skin_of(host: &dyn ClientHost, e: mod_api::EntityRef) -> bool {
         return false;
     }
     SLIM.store(s.slim, Ordering::Relaxed);
+    skin::wear(skin::listed(host, e).as_deref());
     *SKIN_MAP.lock().unwrap() = Some([(a0 - u0) / w, (b0 - v0) / h, (a1 - a0) / w, (b1 - b0) / h]);
     true
 }
@@ -1495,6 +1498,7 @@ fn wear_skin_of(host: &dyn ClientHost, e: mod_api::EntityRef) -> bool {
 pub(crate) fn end_skin() {
     SKIN_ON.store(false, Ordering::Relaxed);
     SLIM.store(false, Ordering::Relaxed);
+    skin::wear(None);
     *SKIN_MAP.lock().unwrap() = None;
 }
 
@@ -1752,7 +1756,20 @@ fn draw_face_base(
         let guard = SKIN.lock().unwrap();
         if let Some(skin) = guard.as_deref() {
             let (_, fuv) = face_uv(tex, uv, geo_size);
-            return if draw_part_quad(d, skin, corners, fuv, tint, true) { (1, 0, String::new()) } else { (0, 1, skin.to_string()) };
+            // A skin is 64 texels across, `fuv` 16.
+            let rects = match skin::part(fuv.map(|x| x * 4.0)) {
+                skin::Part::Whole => return if draw_part_quad(d, skin, corners, fuv, tint, true) { (1, 0, String::new()) } else { (0, 1, skin.to_string()) },
+                skin::Part::Rects(r) => r,
+            };
+            let [tl, bl, _, tr] = corners;
+            let at = |s: f32, t: f32| [0, 1, 2].map(|k| tl[k] + (tr[k] - tl[k]) * s + (bl[k] - tl[k]) * t);
+            let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            let mut n = 0;
+            for [l, t, r, b] in rects {
+                let uv = [mix(fuv[0], fuv[2], l), mix(fuv[1], fuv[3], t), mix(fuv[0], fuv[2], r), mix(fuv[1], fuv[3], b)];
+                n += draw_part_quad(d, skin, [at(l, t), at(l, b), at(r, b), at(r, t)], uv, tint, true) as u32;
+            }
+            return (n, 0, String::new());
         }
     }
     // The common case, one quad within one sprite: no allocation.
