@@ -152,7 +152,7 @@ def main():
     sdir = os.path.join(OUT, "sounds")
     if os.path.isdir(sdir):
         shutil.rmtree(sdir)
-    events, cats, copied, dropped = {}, {}, set(), 0
+    events, cats, copied, dropped, silent = {}, {}, set(), 0, {}
     for e, v in defs.items():
         if not isinstance(v, dict) or not isinstance(v.get("sounds"), list):
             continue
@@ -187,6 +187,8 @@ def main():
         if out:
             events[event_name(e)] = {"sounds": out}
             cats[e] = v.get("category") or "neutral"
+        elif v["sounds"]:
+            silent[e] = sorted({s.get("name", "") if isinstance(s, dict) else s for s in v["sounds"]})
     with open(os.path.join(OUT, "sounds.json"), "w", encoding="utf-8") as f:
         json.dump(events, f, separators=(",", ":"))
     os.makedirs(os.path.join(OUT, "ans"), exist_ok=True)
@@ -195,6 +197,9 @@ def main():
     write_voices(defs)
     print(f"{len(events)} sound events, {len(copied)} files copied, {dropped} sounds dropped "
           f"({len(java)} Java sounds found)")
+    # The mod plays the game's own sound in the place of these.
+    for e, names in silent.items():
+        print(f"no Java sound for {e}: {', '.join(names)}")
 
 
 if __name__ == "__main__":

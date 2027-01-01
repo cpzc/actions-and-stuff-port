@@ -73,6 +73,17 @@ fn events(j: &crate::json::Value) -> Events {
         .collect()
 }
 
+/// Drops the swaps to sounds of A&S's that `has` doesn't know: the game's own sound is then heard,
+/// not silence. Returns how many.
+fn keep_known(e: &mut Events, has: &dyn Fn(&str) -> bool) -> usize {
+    let n = e.len();
+    e.retain(|_, s| match s.as_ref().and_then(|s| s.id.strip_prefix("actions_and_stuff:")) {
+        Some(name) => has(name),
+        None => true,
+    });
+    n - e.len()
+}
+
 pub fn load(host: &dyn ClientHost) {
     let Some(b) = Identifier::from_parts(crate::NS, "ans/voices.json").ok().and_then(|id| host.resource(PackType::ClientResources, &id)) else {
         crate::debug("voices: no ans/voices.json");
@@ -81,12 +92,24 @@ pub fn load(host: &dyn ClientHost) {
     let Ok(j) = crate::json::from_str(&String::from_utf8_lossy(&b)) else { return };
     let compiler = crate::molang::Compiler::default();
     let mut out = Voices::default();
+    // The sounds there are. Unread, every swap stands.
+    let sounds = Identifier::from_parts(crate::NS, "sounds.json")
+        .ok()
+        .and_then(|id| host.resource(PackType::ClientResources, &id))
+        .and_then(|b| crate::json::from_str(&String::from_utf8_lossy(&b)).ok());
+    let has = |name: &str| sounds.as_ref().is_none_or(|s| s.get(name).is_some());
+    let mut lost = 0;
+    let mut events = |j: &crate::json::Value| {
+        let mut e = events(j);
+        lost += keep_known(&mut e, &has);
+        e
+    };
     if let Some(m) = j.get("entities").and_then(|e| e.as_object()) {
         for (k, v) in m.iter() {
             out.entities.insert(
                 k.clone(),
                 Voice {
-                    events: Arc::new(v.get("events").map(events).unwrap_or_default()),
+                    events: Arc::new(v.get("events").map(&mut events).unwrap_or_default()),
                     key: v.get("key").and_then(|k| k.as_str()).map(|k| compiler.compile(k)),
                     map: v
                         .get("map")
@@ -97,8 +120,8 @@ pub fn load(host: &dyn ClientHost) {
             );
         }
     }
-    out.named = j.get("named").map(events).unwrap_or_default();
-    crate::debug(&format!("voices: {} mobs, {} other sounds, {} molang errors", out.entities.len(), out.named.len(), compiler.errors().len()));
+    out.named = j.get("named").map(&mut events).unwrap_or_default();
+    crate::debug(&format!("voices: {} mobs, {} other sounds, {lost} left as the game has them, {} molang errors", out.entities.len(), out.named.len(), compiler.errors().len()));
     let _ = VOICES.set(out);
 }
 
@@ -327,6 +350,21 @@ mod tests {
 
     fn speaker(kind: &str, pos: [f64; 3]) -> Speaker {
         Speaker { kind: kind.into(), pos, seen: Instant::now(), asked: None, variant: String::new(), heard: Vec::new() }
+    }
+
+    #[test]
+    fn a_sound_there_is_not_leaves_the_games() {
+        let to = |id: &str| Some(Swap { id: id.into(), volume: 1.0, pitch: [1.0; 2] });
+        let mut e = Events::from([
+            ("step".into(), to("actions_and_stuff:gone")),
+            ("land".into(), to("actions_and_stuff:there")),
+            ("hurt".into(), to("minecraft:entity.cow.hurt")),
+            ("attack.weak".into(), None),
+        ]);
+        assert_eq!(keep_known(&mut e, &|n| n == "there"), 1);
+        assert!(!e.contains_key("step"));
+        // Silence A&S asks for stays silence.
+        assert!(e.contains_key("land") && e.contains_key("hurt") && e["attack.weak"].is_none());
     }
 
     #[test]
