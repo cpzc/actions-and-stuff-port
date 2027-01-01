@@ -9,7 +9,7 @@
 [![build](https://github.com/cpzc/actions-and-stuff-port/actions/workflows/build.yml/badge.svg)](https://github.com/cpzc/actions-and-stuff-port/actions/workflows/build.yml)
 ![Rust](https://img.shields.io/badge/Rust-engine-b7410e?logo=rust&logoColor=white)
 ![Minecraft](https://img.shields.io/badge/Minecraft-26.4.1-62b47a)
-![Horizon](https://img.shields.io/badge/Horizon-b7fad5b-4a6fa5)
+![Horizon](https://img.shields.io/badge/Horizon-0632bb9-4a6fa5)
 ![Unofficial](https://img.shields.io/badge/port-unofficial-555)
 
 **[Build your mod →](https://cpzc.github.io/actions-and-stuff-port/)** · [Build guide](docs/BUILD_YOUR_OWN.md) · [Resource pack](docs/RESOURCE_PACK.md)
@@ -96,7 +96,7 @@ The engine has no dependencies and its own JSON parser, because Horizon native m
 
 ## Working on the mod
 
-You need Rust (stable), Python 3 with Pillow, the Horizon launcher on build `b7fad5b4222906033b3a3621924169e9256b1eee` with native mods enabled, and your own copy of Actions & Stuff.
+You need Rust (stable), Python 3 with Pillow, the Horizon launcher on build `0632bb989214233e82dcd837950a521c15d97d02` with native mods enabled, and your own copy of Actions & Stuff.
 
 ```sh
 # 1. Engine tests

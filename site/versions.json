@@ -1,6 +1,6 @@
 {
   "_about": "Horizon builds the page can target. status: tested (checked in game), compiles (the mod compiles against it, not tried in game). compiles: false on a tested entry means the mod no longer compiles against it; the page hides it. default: the newest tested entry, or, if there is none, the newest Horizon release that is not a pre-release. The build writes horizon and mixins into the mod's horizon-mod.toml. Refreshed daily by .github/workflows/horizon-versions.yml (tools/refresh_versions.py); entries marked tested are set by hand.",
-  "default": "nightly-2026-12-31-b7fad5b",
+  "default": "nightly-2027-01-01-0632bb9",
   "versions": [
     {
       "tag": "nightly-2027-01-01-0632bb9",
@@ -9,7 +9,7 @@
       "horizon": "0632bb989214233e82dcd837950a521c15d97d02",
       "mixins": "4b21053b491513f3991272cca1898e39889de06c",
       "release": true,
-      "status": "compiles"
+      "status": "tested"
     },
     {
       "tag": "nightly-2026-12-31-b7fad5b",
