@@ -412,6 +412,38 @@ def vanilla_kind(name):
     return "cutout_glow" if name in VANILLA_GLOW else "cutout"
 
 
+def listed_pairs(desc, controllers):
+    """The (texture path, material name) pairs an entity's render controllers pick by one index:
+    `Array.a[v.x]` of its materials beside `Array.b[v.x]` of its textures (a player's morphs)."""
+    def named(kind, name):
+        v = (desc.get(kind) or {}).get(name.split(".", 1)[-1])
+        return v if isinstance(v, str) else None
+
+    def arrays(rc, kind):
+        return {k.lower(): v for k, v in ((rc.get("arrays") or {}).get(kind) or {}).items() if isinstance(v, list)}
+
+    out = []
+    for c in desc.get("render_controllers") or []:
+        rc = controllers.get(c if isinstance(c, str) else next(iter(c), None))
+        if not isinstance(rc, dict):
+            continue
+        layers = [t for t in rc.get("textures") or [] if isinstance(t, str)][:1]
+        mats, texs = arrays(rc, "materials"), arrays(rc, "textures")
+        for m in rc.get("materials") or []:
+            for expr in m.values() if isinstance(m, dict) else []:
+                pick = re.fullmatch(r"\s*(array\.\w+)\[([^\[\]]+)\]\s*", str(expr), re.I)
+                if not pick:
+                    continue
+                ms = mats.get(pick[1].lower(), [])
+                for name, index in re.findall(r"(array\.\w+)\[([^\[\]]+)\]", layers[0] if layers else "", re.I):
+                    if index.strip().lower() == pick[2].strip().lower():
+                        for mat, tex in zip(ms, texs.get(name.lower(), [])):
+                            mat, tex = named("materials", mat), named("textures", tex)
+                            if mat and tex:
+                                out.append((tex, mat))
+    return out
+
+
 def material_kinds(roots):
     """Each material name (`yxbnkhe`) to opaque, cutout, blend or additive, following
     `name:parent`. Additive: a material (or one it inherits) blending with `blendDst: One`,
@@ -1206,6 +1238,10 @@ def main():
     ealpha_tex = set()
     dissolve_tex = set()
     attachable_ids = set()
+    controllers = {}
+    for rel, d in records:
+        if isinstance(d, dict) and isinstance(d.get("render_controllers"), dict):
+            controllers.update(d["render_controllers"])
     for rel, d in records:
         if not (rel.startswith("attachables/") or rel.startswith("entity/")):
             continue
@@ -1218,6 +1254,10 @@ def main():
         # Textures of mobs with a glowing-alpha part anywhere (the sheep's face is on a
         # secondary emissive-alpha material) keep their low-alpha texels.
         glows = any((kinds.get(m) or vanilla_kind(m)) in ("emissive_alpha", "cutout_glow") for m in mats.values() if isinstance(m, str))
+        if isinstance(texs, dict) and isinstance(desc.get("materials"), dict):
+            for t, m in listed_pairs(desc, controllers):
+                if kinds.get(m) in ("opaque", "opaque_emissive"):
+                    tex_use.setdefault(t.lower(), set()).add(kinds[m])
         if isinstance(texs, dict):
             # What a dying dragon breaks up by, under its name in both games' own packs.
             if any("dissolve_layer0" in m for m in mats.values() if isinstance(m, str)) and isinstance(texs.get("exploding"), str):

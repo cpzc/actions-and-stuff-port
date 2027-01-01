@@ -13,8 +13,9 @@ use std::time::Instant;
 /// The skin's texels that show, a row each, bit `x` for column `x`.
 pub type Shown = [u64; 64];
 
-/// The corners of the base half Java makes opaque (x0, y0, x1, y1).
-const SPARE: [[u32; 4]; 11] = [
+/// The corners faces are drawn from (x0, y0, x1, y1): those of the base half, which Java makes
+/// opaque, and the outer layer's.
+const SPARE: [[u32; 4]; 14] = [
     [0, 0, 8, 8],
     [24, 0, 32, 8],
     [0, 16, 4, 20],
@@ -26,9 +27,20 @@ const SPARE: [[u32; 4]; 11] = [
     [28, 48, 32, 52],
     [32, 48, 36, 52],
     [44, 48, 48, 52],
+    [0, 32, 4, 36],
+    [12, 32, 20, 36],
+    [36, 32, 44, 36],
 ];
 
-/// The skin of the draw in progress: `None` when its texture is as it was made (a default skin).
+/// A skin whose file can't be read: nothing in the base half's corners; the outer layer's are as
+/// their texture has them, since Java keeps its alpha.
+fn unread() -> Shown {
+    let mut s = [0; 64];
+    s[32..36].fill(!0);
+    s
+}
+
+/// The skin of the draw in progress: `None` when its texture is as it was made.
 static NOW: Mutex<Option<Arc<Shown>>> = Mutex::new(None);
 
 /// Skins read so far, and when one that wasn't there was last looked for.
@@ -36,7 +48,10 @@ static READ: Mutex<Option<HashMap<String, Result<Arc<Shown>, Instant>>>> = Mutex
 
 /// Sets the skin the next faces draw with, by its texture's name (`skins/<hash>`).
 pub fn wear(name: Option<&str>) {
-    let shown = name.and_then(|n| n.strip_prefix("minecraft:").unwrap_or(n).strip_prefix("skins/")).map(shown);
+    let shown = name.map(|n| n.strip_prefix("minecraft:").unwrap_or(n)).and_then(|n| match n.strip_prefix("skins/") {
+        Some(hash) => Some(shown(hash)),
+        None => is_default(n).then(|| Arc::new([0; 64])),
+    });
     *NOW.lock().unwrap_or_else(|p| p.into_inner()) = shown;
 }
 
@@ -52,13 +67,19 @@ pub fn listed(host: &dyn mod_api::ClientHost, e: mod_api::EntityRef) -> Option<S
     g.as_ref().and_then(|(_, m)| m.get(&uuid).cloned())
 }
 
+/// One of the game's own skins. None is drawn for A&S's faces, and Kai's has stray dark texels in
+/// some corners, which came out as patches over the eyes: their corners all count as clear.
+fn is_default(name: &str) -> bool {
+    name.trim_start_matches("textures/").starts_with("entity/player/")
+}
+
 fn shown(hash: &str) -> Arc<Shown> {
     let mut g = READ.lock().unwrap_or_else(|p| p.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
     match map.get(hash) {
         Some(Ok(s)) => return s.clone(),
         // Until the file can be read its corners stay clear, as nearly every skin's are.
-        Some(Err(t)) if t.elapsed().as_secs_f64() < 5.0 => return Arc::new([0; 64]),
+        Some(Err(t)) if t.elapsed().as_secs_f64() < 5.0 => return Arc::new(unread()),
         _ => {}
     }
     if map.len() > 512 {
@@ -69,7 +90,7 @@ fn shown(hash: &str) -> Arc<Shown> {
     crate::debug(&format!("skin {hash}: {}", if found.is_some() { "read" } else { "not read, its spare corners stay clear" }));
     let found = found.map(Arc::new);
     map.insert(hash.to_string(), found.clone().ok_or_else(Instant::now));
-    found.unwrap_or_else(|| Arc::new([0; 64]))
+    found.unwrap_or_else(|| Arc::new(unread()))
 }
 
 fn read(hash: &str) -> Option<Vec<u8>> {
@@ -337,6 +358,17 @@ mod tests {
         assert_eq!(rects(&[0; 64], [24.02, 0.02, 31.98, 7.98]), Some(vec![]));
         // A body part does, as in Java, however clear its skin.
         assert_eq!(rects(&[0; 64], [8.0, 8.0, 16.0, 16.0]), None);
+    }
+
+    #[test]
+    fn the_games_own_skins_have_no_faces() {
+        assert!(is_default("entity/player/slim/kai") && is_default("textures/entity/player/wide/steve.png"));
+        assert!(!is_default("skins/0123abcd") && !is_default(""));
+        // Kai's stray texels lie here, in the outer layer.
+        assert_eq!(rects(&[0; 64], [16.0, 34.0, 18.0, 35.0]), Some(vec![]));
+        // An unread skin's outer layer is left to its texture.
+        assert_eq!(rects(&unread(), [16.0, 34.0, 18.0, 35.0]), None);
+        assert_eq!(rects(&unread(), [12.0, 16.0, 15.0, 17.0]), Some(vec![]));
     }
 
     #[test]

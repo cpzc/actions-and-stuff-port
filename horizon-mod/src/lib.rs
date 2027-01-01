@@ -1938,6 +1938,8 @@ pub(crate) fn draw_model(
         && first_shell.is_some_and(|s| s > 0 && (0..geo.bones.len()).filter(shown).all(|b| look[b].flags.blend && !look[b].flags.outline && geo.bones[b].inside_out == (b >= s)));
     let light = d.light();
     let anim_uv = uv_anim(draw, geo_size);
+    // A player's morph that glows (the allay): its glowing texels again, fully lit, as on mobs.
+    let aglow = pics.glows.as_ref().filter(|_| !lit && draw.controller.starts_with("controller.render.player."));
     if look.iter().any(|l| l.flags.mark) {
         geo.mesh_placed(mats, |b| !look[b].flags.mark || geo.bones[b].cubes.is_empty() || draw.hidden.iter().any(|h| *h == geo.bones[b].key), place, |_, placed, _| glow::mark(placed));
     }
@@ -2011,6 +2013,12 @@ pub(crate) fn draw_model(
         refused += miss;
         if first_sprite.is_empty() {
             first_sprite = spr;
+        }
+        if let Some(g) = aglow.filter(|_| look[b].kind == Kind::OpaqueEmissive) {
+            d.set_light(FULL);
+            glow::shade(glow::Shade::Full);
+            draw_face(&mut *d, g, placed, auv, geo_size, tint);
+            d.set_light(light);
         }
     });
     // Further texture layers are left out: A&S's player and item controllers name them only for
