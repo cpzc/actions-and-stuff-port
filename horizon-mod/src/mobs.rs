@@ -205,6 +205,51 @@ impl HeldItem {
     }
 }
 
+/// Draws what a head wears as Java does (`CustomHeadLayer`).
+pub(crate) fn draw_java_hat(d: &mut dyn mod_api::BlockEntityDrawContext, st: &mod_api::ItemStack, g: &geo::Geometry, mats: &[geo::Mat4], base: &geo::Mat4) -> bool {
+    let Some(&b) = g.by_key.get("head") else { return false };
+    let pv = g.bones[b].pivot;
+    // A skull stands on the neck and is a little larger than the head; the rest sits about its
+    // middle.
+    let id = crate::item_id(st);
+    let (up, size, turn) = if id.ends_with("_head") || id.ends_with("_skull") { (9.5, 1.1875, 180.0) } else { (4.0, 0.625, 0.0) };
+    let m = base.mul(&mats[b]).mul(&geo::Mat4::translate([pv[0], pv[1] + up, pv[2]])).mul(&geo::Mat4::euler_zyx([0.0, turn, 0.0]));
+    draw_java(d, st, &m, size, mod_api::ItemDisplayContext::Head)
+}
+
+/// Draws what A&S has no model of in a player's hand as Java does; `at`: the item bone's pivot.
+pub(crate) fn draw_java_held(d: &mut dyn mod_api::BlockEntityDrawContext, st: &mod_api::ItemStack, at: &geo::Mat4, left: bool) -> bool {
+    // As `draw_held`, from a standard arm's item bone.
+    let m = at
+        .mul(&geo::Mat4::scale([-1.0, -1.0, 1.0]))
+        .mul(&geo::Mat4::euler_zyx([-90.0, 0.0, 0.0]))
+        .mul(&geo::Mat4::euler_zyx([0.0, 180.0, 0.0]))
+        .mul(&geo::Mat4::translate([0.0, 3.0, -3.0]));
+    draw_java(d, st, &m, 1.0, if left { mod_api::ItemDisplayContext::ThirdPersonLeftHand } else { mod_api::ItemDisplayContext::ThirdPersonRightHand })
+}
+
+/// Draws a stack with the game's own model at `m` (pixels), `size` blocks large.
+fn draw_java(d: &mut dyn mod_api::BlockEntityDrawContext, st: &mod_api::ItemStack, m: &geo::Mat4, size: f32, ctx: mod_api::ItemDisplayContext) -> bool {
+    let m = m.0;
+    let len = |v: [f32; 4]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let k = len(m[0]);
+    if k < 1e-6 {
+        return false;
+    }
+    let (axis, angle) = crate::glow::axis_angle([0, 1, 2].map(|i| {
+        let l = len(m[i]).max(1e-9);
+        [m[i][0] / l, m[i][1] / l, m[i][2] / l]
+    }));
+    d.push();
+    d.translate([m[3][0], m[3][1], m[3][2]]);
+    d.rotate_about(axis, angle, [0.0; 3]);
+    d.scale([k * 16.0 * size; 3]);
+    crate::spoil_tape();
+    let ok = d.item(st, ctx, None, 0);
+    d.pop();
+    ok
+}
+
 /// A worn piece's attachable, as it last ran.
 struct Worn {
     id: String,
@@ -327,6 +372,14 @@ impl Flight {
     }
 }
 
+/// The side a shulker clings with, where no server says: the first with a block to hold, as Java
+/// picks it (`Shulker.findAttachableSurface`).
+fn clings(mh: &MobHost) -> f64 {
+    let at = mh.pos.map(|c| c.floor() as i32);
+    let sides = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
+    sides.iter().position(|d| !mh.host.block_collision([at[0] + d[0], at[1] + d[1], at[2] + d[2]]).is_empty()).unwrap_or(0) as f64
+}
+
 /// The variables that Bedrock's own code sets on its mobs; no pack file does.
 fn engine_vars(r: &mut Runner, kind: &str, id: u32, mh: &MobHost, rise: &mut f64, dt: f64) {
     let h = |e: &[&str]| crate::voices::heard(id, e);
@@ -367,6 +420,19 @@ fn engine_vars(r: &mut Runner, kind: &str, id: u32, mh: &MobHost, rise: &mut f64
             let base = n("variant").clamp(0.0, 1.0);
             r.set_var("tropicalfish.base", Value::Num(base));
             r.set_var("tropicalfish.pattern", Value::Num(base * 6.0 + n("mark_variant").clamp(0.0, 5.0)));
+        }
+        "shulker" => {
+            // What it clings to (down, up, north, south, west, east: both games count alike) and
+            // how far its lid is up, which takes a second to rise (`Shulker.updatePeekAmount`).
+            let side = mh.synced("sv_clings").map(|v| v.num()).unwrap_or_else(|| clings(mh));
+            let to = mh.synced("sv_peek").map_or_else(
+                // On other servers only the lid's sounds tell.
+                || h(&["open"]).is_some_and(|o| h(&["close"]).is_none_or(|c| o < c)) as u8 as f64,
+                |v| v.num(),
+            );
+            *rise += (to - *rise).clamp(-dt, dt);
+            r.set_var("shulker.facingdirection", Value::Num(side));
+            r.set_var("shulker.peekamount", Value::Num(*rise));
         }
         "ghast" => r.set_var("ischarging", flag(within(&["warn"], 0.5))),
         "glow_squid" => r.set_var("glow_alpha", Value::Num(mh.synced("sv_dark").map_or(0.0, |v| (v.num() / 100.0).clamp(0.0, 1.0)))),
@@ -848,9 +914,10 @@ impl molang::Host for MobHost<'_> {
             "is_item_name_any" => {
                 let held = self.held(args.first());
                 // An empty slot's name is '' (the armour stand asks for it).
+                let held = crate::pack::bedrock_item(&held);
                 Value::bool(args.iter().skip(1).any(|a| matches!(a, Value::Str(s) if **s == *held)))
             }
-            "get_equipped_item_name" => Value::Str(self.held(args.first()).rsplit(':').next().unwrap_or("").into()),
+            "get_equipped_item_name" => Value::Str(crate::pack::bedrock_item(&self.held(args.first())).rsplit(':').next().unwrap_or("").into()),
             "is_item_equipped" => Value::bool(!self.held(args.first()).is_empty()),
             "equipped_item_any_tag" | "equipped_item_all_tags" => {
                 let held = self.held(args.first());
@@ -1819,7 +1886,18 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                 }
             }
             // The pack hides these two's armour (`hide_armor`).
-            if mv.armor_ids.iter().any(|&t| t >= 0.0) && !matches!(e.kind.trim_start_matches("minecraft:"), "pillager" | "vindicator") {
+            if matches!(e.kind.trim_start_matches("minecraft:"), "pillager" | "vindicator") {
+                mv.armor_ids = mv.armor_ids.map(|t| t.min(-1.0));
+            }
+            let hat = (mv.armor_ids[0] == -1.0).then(|| {
+                let st = crate::hat(server[0].as_ref()).or_else(|| crate::hat(l.equipment(host, Slot::Head).as_ref()));
+                st.or_else(|| {
+                    let id = mh.synced("head").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?.to_string();
+                    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
+                    Some(mod_api::ItemStack::of(host.item_key(&mod_api::Identifier::from_parts(ns, path).ok()?)?))
+                })
+            }).flatten();
+            if mv.armor_ids.iter().any(|&t| t >= 0.0) || hat.is_some() {
                 // A&S scales some vanilla-named mob bones to zero and draws its own; armour
                 // hangs off those names, so keep their turns but not their zero scale.
                 let mut apose = pose.clone();
@@ -1841,7 +1919,8 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                 if let Some(g) = rig_geo.as_ref() {
                     let pmats = g.bone_matrices(&apose);
                     for s in 0..4 {
-                        let Some(id) = crate::worn_armor_attachable(s, mv.armor_ids[s], false) else {
+                        let own = crate::worn_armor_attachable(s, mv.armor_ids[s], false);
+                        let Some(id) = own.or_else(|| crate::hat_attachable(&loaded.pack, hat.as_ref().filter(|_| s == 0)?, id)) else {
                             view.armor[s] = None;
                             continue;
                         };
@@ -1851,7 +1930,7 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                             _ => id,
                         };
                         if view.armor[s].as_ref().is_none_or(|w| w.id != id) {
-                            view.armor[s] = loaded.pack.attachables.get(&id).cloned().map(|def| Worn { id: id.clone(), run: Runner::new(loaded.pack.clone(), def), last: None, due: 0.0 });
+                            view.armor[s] = loaded.pack.attachable_of(&id, e.kind).map(|def| Worn { id: id.clone(), run: Runner::new(loaded.pack.clone(), def), last: None, due: 0.0 });
                         }
                         let Some(w) = view.armor[s].as_mut() else { continue };
                         // It hangs on the mob's bones, and by itself does little: 60 steps a second.
@@ -1867,13 +1946,20 @@ pub fn render_living(host: &dyn ClientHost, event: &mut mod_api::RenderLivingPre
                             mh.slot = None;
                             w.last = Some((apiece, adraws));
                         }
-                        let Some((apiece, adraws)) = &w.last else { continue };
+                        let Some((apiece, adraws)) = &mut w.last else { continue };
+                        if s == 0 && hat.is_some() {
+                            total += crate::draw_hat(&mut *event.draw, loaded, apiece, adraws, g, &pmats, &base, mv.armor_glint[0]);
+                            continue;
+                        }
                         let n = crate::draw_worn_piece(&mut *event.draw, loaded, s, &mv, apiece, adraws, g, &pmats, &base, false, &mut |_, _, _, _, _| {});
                         worn3d[s] = n;
                         if n > 0 {
                             flat.armor_ids[s] = -2.0;
                             total += n;
                         }
+                    }
+                    if let Some(st) = hat.as_ref().filter(|_| view.armor[0].is_none()) {
+                        draw_java_hat(&mut *event.draw, st, g, &pmats, &base);
                     }
                 } else {
                     view.armor = Default::default();
@@ -2615,6 +2701,8 @@ fn from_nbt(kind: &str, n: &mod_api::Compound) -> Synced {
             let c = num("Color").unwrap_or(16.0);
             // A&S's shulker textures run black..white (Java's dye order reversed), then undyed.
             set(&mut s, "variant", if (0.0..16.0).contains(&c) { 15.0 - c } else { 16.0 });
+            set(&mut s, "sv_clings", num("AttachFace").unwrap_or(0.0));
+            set(&mut s, "sv_peek", num("Peek").unwrap_or(0.0) / 100.0);
             set(&mut s, "color", c);
         }
         "tropical_fish" => {

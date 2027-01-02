@@ -91,6 +91,7 @@ impl Pack {
     /// The attachable that draws `item` for a holder other than the player (`owner` as Bedrock
     /// names it): one whose condition names this holder, else the item's own.
     pub fn attachable_of(&self, item: &str, owner: &str) -> Option<Arc<EntityDef>> {
+        let item = bedrock_item(item);
         let short = owner.trim_start_matches("minecraft:");
         let fits = |cond: &str| {
             let named = cond.split('\'').skip(1).step_by(2).any(|n| n.trim_start_matches("minecraft:") == short);
@@ -338,6 +339,80 @@ fn json_mentions(j: &Json, needle: &str) -> bool {
     }
 }
 
+/// The dyes in the order of Bedrock's bed colours (a banner's run the other way).
+const DYES: [&str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+];
+
+/// A bed's or banner's colour and whether it is a banner: Bedrock has one item for all colours.
+fn dyed_item(java: &str) -> Option<(usize, bool)> {
+    let id = java.strip_prefix("minecraft:")?;
+    let (dye, banner) = id.strip_suffix("_banner").map(|d| (d, true)).or_else(|| id.strip_suffix("_bed").map(|d| (d, false)))?;
+    Some((DYES.iter().position(|d| *d == dye)?, banner))
+}
+
+/// The number Bedrock tells a bed's or banner's colour by (A&S's `v.ggcegi`).
+pub fn bedrock_dye(java: &str) -> Option<u8> {
+    dyed_item(java).map(|(i, banner)| if banner { 15 - i } else { i } as u8)
+}
+
+/// Bedrock's name for a Java item, where it differs. Some names mean another item there:
+/// Bedrock's `stone_stairs` are cobblestone, its `snow` is the block.
+pub fn bedrock_item(java: &str) -> &str {
+    let Some(id) = java.strip_prefix("minecraft:") else { return java };
+    match id {
+        "bricks" => "minecraft:brick_block",
+        "cobblestone_stairs" => "minecraft:stone_stairs",
+        "stone_stairs" => "minecraft:normal_stone_stairs",
+        "stone_slab" => "minecraft:normal_stone_slab",
+        "cobweb" => "minecraft:web",
+        "dead_bush" => "minecraft:deadbush",
+        "dirt_path" => "minecraft:grass_path",
+        "end_stone_bricks" => "minecraft:end_bricks",
+        "end_stone_brick_stairs" => "minecraft:end_brick_stairs",
+        "flowering_azalea_leaves" => "minecraft:azalea_leaves_flowered",
+        "frogspawn" => "minecraft:frog_spawn",
+        "jack_o_lantern" => "minecraft:lit_pumpkin",
+        "light" => "minecraft:light_block_15",
+        "light_gray_glazed_terracotta" => "minecraft:silver_glazed_terracotta",
+        "lily_pad" => "minecraft:waterlily",
+        "magma_block" => "minecraft:magma",
+        "melon" => "minecraft:melon_block",
+        "nether_brick" => "minecraft:netherbrick",
+        "nether_bricks" => "minecraft:nether_brick",
+        "red_nether_bricks" => "minecraft:red_nether_brick",
+        "nether_quartz_ore" => "minecraft:quartz_ore",
+        "note_block" => "minecraft:noteblock",
+        "oak_button" => "minecraft:wooden_button",
+        "oak_door" => "minecraft:wooden_door",
+        "oak_fence_gate" => "minecraft:fence_gate",
+        "oak_pressure_plate" => "minecraft:wooden_pressure_plate",
+        "oak_trapdoor" => "minecraft:trapdoor",
+        "powered_rail" => "minecraft:golden_rail",
+        "prismarine_brick_stairs" => "minecraft:prismarine_bricks_stairs",
+        "rooted_dirt" => "minecraft:dirt_with_roots",
+        "shulker_box" => "minecraft:undyed_shulker_box",
+        "slime_block" => "minecraft:slime",
+        "small_dripleaf" => "minecraft:small_dripleaf_block",
+        "snow" => "minecraft:snow_layer",
+        "snow_block" => "minecraft:snow",
+        "spawner" => "minecraft:mob_spawner",
+        "stonecutter" => "minecraft:stonecutter_block",
+        "terracotta" => "minecraft:hardened_clay",
+        "waxed_copper_block" => "minecraft:waxed_copper",
+        "item_frame" => "minecraft:frame",
+        "glow_item_frame" => "minecraft:glow_frame",
+        "map" => "minecraft:empty_map",
+        "spectral_arrow" | "tipped_arrow" => "minecraft:arrow",
+        "zombified_piglin_spawn_egg" => "minecraft:zombie_pigman_spawn_egg",
+        _ => match dyed_item(java) {
+            Some((_, true)) => "minecraft:banner",
+            Some((_, false)) => "minecraft:bed",
+            None => java,
+        },
+    }
+}
+
 /// Java potion ids (`minecraft:potion_contents`' `potion`, with or without `minecraft:`) as
 /// Bedrock's potion aux values, which A&S indexes its held potions' liquid textures with
 /// (`v.ggcegi`, render controller `smcxae`; a tipped arrow's aux is this plus 1). Java's `luck`
@@ -361,6 +436,16 @@ pub fn bedrock_potion_id(java: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_items_by_their_bedrock_names() {
+        assert_eq!(bedrock_item("minecraft:stone_stairs"), "minecraft:normal_stone_stairs");
+        assert_eq!(bedrock_item("minecraft:cobblestone_stairs"), "minecraft:stone_stairs");
+        assert_eq!(bedrock_item("minecraft:light_gray_bed"), "minecraft:bed");
+        assert_eq!(bedrock_item("minecraft:straw_bed"), "minecraft:straw_bed");
+        assert_eq!(bedrock_item("other:map"), "other:map");
+        assert_eq!([bedrock_dye("minecraft:white_bed"), bedrock_dye("minecraft:white_banner"), bedrock_dye("minecraft:red_banner"), bedrock_dye("minecraft:apple")], [Some(0), Some(15), Some(1), None]);
+    }
 
     #[test]
     fn a_holder_gets_its_own_attachable() {

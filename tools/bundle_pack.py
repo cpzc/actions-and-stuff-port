@@ -1529,6 +1529,10 @@ def main():
                     # Four pixels to a digit, each row filled up.
                     rows = (a[y * w:(y + 1) * w] for y in range(h))
                     masks[t] = [w, h, "x" + "".join("".join(f"{sum((v >= 26) << (3 - i) for i, v in enumerate(row[x:x + 4])):x}" for x in range(0, w, 4)) for row in rows)]
+                    if w * h <= 384 * 256:
+                        # Armour's sheets: the hand shows their glint and shine by these too.
+                        rgb = im.convert("RGB").tobytes()
+                        masks[t].append("".join(rgb[i * 3:i * 3 + 3].hex() for i, v in enumerate(a) if v >= 26))
                 else:
                     masks[t] = [w, h, "".join("1" if v >= 128 else "0" for v in a)]
                     if 1 < w * h <= 1024:

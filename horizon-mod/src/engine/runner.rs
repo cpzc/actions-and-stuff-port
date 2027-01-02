@@ -913,7 +913,7 @@ impl Runner {
                     }
                 }
             }
-            let materials = rc
+            let mut materials: Vec<(String, String)> = rc
                 .materials
                 .iter()
                 .filter_map(|(pat, m)| {
@@ -921,6 +921,10 @@ impl Runner {
                     Some((pat.clone(), def.materials.get(&short).cloned().unwrap_or(short)))
                 })
                 .collect();
+            // A controller that names none draws with the entity's own.
+            if rc.materials.is_empty() {
+                materials.extend(def.materials.get("default").map(|m| ("*".to_string(), m.clone())));
+            }
             let mut hidden = Vec::new();
             if !rc.part_visibility.is_empty() {
                 if let Some(g) = pack.geometries.get(&geometry) {

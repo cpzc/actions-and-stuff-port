@@ -170,3 +170,20 @@ bindings = [
     { name = "skin", ty = "&mut Option<&mut horizon_client::mobs::skin::Skin>", value = "&mut skin" },
     { name = "out", ty = "&mut Vec<Vertex>", value = "&mut *out" },
 ]
+
+[[native.mixin]]
+id = "preview"
+target = "horizon_client::game::perspective::Game<'_>::draw_player_preview"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/preview.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "self" },
+    { name = "batch", ty = "&mut HudBatch", value = "&mut *batch" },
+    { name = "x0", ty = "f32", value = "x0" },
+    { name = "y0", ty = "f32", value = "y0" },
+    { name = "x1", ty = "f32", value = "x1" },
+    { name = "y1", ty = "f32", value = "y1" },
+    { name = "size", ty = "f32", value = "size" },
+    { name = "offset_y", ty = "f32", value = "offset_y" },
+]

@@ -55,14 +55,26 @@ static SPACE: Mutex<Option<Space>> = Mutex::new(None);
 static HAND: Mutex<Option<Space>> = Mutex::new(None);
 /// The viewer's eye in the draw's space.
 static EYE: Mutex<Option<[f32; 3]>> = Mutex::new(Some([0.0; 3]));
+/// The same on a screen: far off, as a screen has no depth to its view.
+static FAR: Mutex<[f32; 3]> = Mutex::new([0.0, 0.0, 1000.0]);
 /// What the viewer sees through the last `mark` face, in the draw's space.
 static MARK: Mutex<Option<Window>> = Mutex::new(None);
 /// The see-through quad model.
 static PANE: Mutex<Option<ModelRef>> = Mutex::new(None);
 
+/// The player on a screen stands turned to `yaw` and tipped by `pitch`.
+pub fn on_screen(yaw: f32, pitch: f32) {
+    let (yaw, tip) = (yaw.to_radians(), -pitch.to_radians());
+    *FAR.lock().unwrap() = [-tip.cos() * yaw.sin(), -tip.sin(), -tip.cos() * yaw.cos()].map(|v| v * 1000.0);
+}
+
 /// `space` for a draw in the world, `hand` for the first-person hand; neither on a screen.
 pub fn begin(space: Option<Space>, hand: Option<Space>) {
-    *EYE.lock().unwrap() = space.map_or(Some([0.0; 3]), |s| fx::eye_in(&s));
+    *EYE.lock().unwrap() = match (space, hand) {
+        (Some(s), _) => fx::eye_in(&s),
+        (None, Some(_)) => Some([0.0; 3]),
+        (None, None) => Some(*FAR.lock().unwrap()),
+    };
     *SPACE.lock().unwrap() = space;
     *HAND.lock().unwrap() = hand;
     *MARK.lock().unwrap() = None;
@@ -442,6 +454,19 @@ mod tests {
     }
 
     #[test]
+    fn turns_cut_where_a_texture_starts_over() {
+        let face = [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        assert_eq!(turns(face, [0.25, 0.0, 0.75, 1.0]), [(face, [0.25, 0.0, 0.75, 1.0])]);
+        // Either way round.
+        for (uv, mid) in [([0.75, 0.0, 1.25, 0.5], 1.0), ([1.25, 0.0, 0.75, 0.5], 1.0)] {
+            let out = turns(face, uv);
+            assert_eq!(out.len(), 2);
+            assert_eq!((out[0].1[2], out[1].1[0]), (mid, mid));
+            assert!((out[0].0[2][0] - 0.5).abs() < 1e-6 && (out[1].0[0][0] - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn clip_keeps_what_the_window_shows() {
         let window = [[-1.0, 1.0, -1.0], [-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0]];
         let clip = |shape: [[f32; 3]; 4], window, eye| Window::new(window, eye).clip(shape, &mut [[0.0; 3]; 8]).to_vec();
@@ -495,6 +520,10 @@ pub fn glint(d: &mut dyn BlockEntityDrawContext, corners: [[f32; 3]; 4], uv: [f3
     let c = [0, 1, 2].map(|i| (peak[i] * GLINT[i] * std::f32::consts::SQRT_2).min(1.0));
     if let Some(space) = *SPACE.lock().unwrap() {
         fx::glint(&space, corners, uv, c);
+        return;
+    }
+    // A screen shows bits of other pictures along the see-through model's edges.
+    if !lit() {
         return;
     }
     // Added, near enough: mixed in at the strength of its brightest channel.
@@ -552,7 +581,7 @@ fn pane(d: &mut dyn BlockEntityDrawContext, c: [[f32; 3]; 4], color: [f32; 3], a
 }
 
 /// A turn given by where it takes the axes, as an axis and degrees.
-fn axis_angle(m: [[f32; 3]; 3]) -> ([f32; 3], f32) {
+pub(crate) fn axis_angle(m: [[f32; 3]; 3]) -> ([f32; 3], f32) {
     let angle = ((m[0][0] + m[1][1] + m[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
     let v = [m[1][2] - m[2][1], m[2][0] - m[0][2], m[0][1] - m[1][0]];
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -622,37 +651,93 @@ pub fn shine(d: &mut dyn BlockEntityDrawContext, corners: [[f32; 3]; 4], uv: [f3
     for [s0, s1, t0, t1] in parts {
         let (u, v) = (|s: f32| uv[0] + (uv[2] - uv[0]) * s, |t: f32| uv[1] + (uv[3] - uv[1]) * t);
         let (part, puv) = ([at(s0, t0), at(s0, t1), at(s1, t1), at(s1, t0)], [u(s0), v(t0), u(s1), v(t1)]);
-        // The hand has no adding pass, but where the texel's colour is known the sum is too:
+        // The hand and the screens have no adding pass, but where the texel's colour is known the sum is too:
         // it is painted over the texel whole.
         let texel = mask.filter(|_| !in_world()).and_then(|m| {
             m.color(((puv[0] + puv[2]) * 0.5 * m.w as f32).floor() as i64, ((puv[1] + puv[3]) * 0.5 * m.h as f32).floor() as i64)
         });
         let hand = *HAND.lock().unwrap();
-        if let (Some(c), Some(space)) = (texel, hand) {
-            let lit = match shaded() {
-                Shade::Full => 1.0,
-                Shade::Flat => LIGHT,
-                Shade::Turned => turned(&space, facing(corners)),
-            };
-            let light = d.light();
-            let (lamp, add) = (fx::lamp(light), hand_glint(puv, peak));
-            let sum = [0, 1, 2].map(|i| (c[i] as f32 / 255.0 * (tint >> (16 - 8 * i) & 0xFF) as f32 / 255.0 * lit * lamp[i] + add[i]).min(1.0));
-            // Over the face, unless it stands for it.
-            let off = facing(corners).map(|v| if whole { 0.0 } else if crate::MIRROR_FACES.load(std::sync::atomic::Ordering::Relaxed) { -v * 0.0006 } else { v * 0.0006 });
-            let part = part.map(|c| [0, 1, 2].map(|k| c[k] + off[k]));
-            let how = shaded();
-            shade(Shade::Full);
-            d.set_light(240 | 240 << 8);
-            let color = sum.iter().fold(0, |t, c| t << 8 | (c * 255.0).round() as u32);
-            crate::draw_plain(d, part, color);
-            d.set_light(light);
-            shade(how);
+        if let Some(c) = texel {
+            brush(d, corners, part, c, tint, hand_glint(puv, peak), hand.as_ref(), whole);
             continue;
         }
         all = false;
         glint(d, part, puv, peak);
     }
     all
+}
+
+/// Paints a part of a face in a texel's colour `c` under `tint`, as lit there, with `add` on top:
+/// over the face, unless it stands for it (`whole`).
+#[allow(clippy::too_many_arguments)]
+fn brush(d: &mut dyn BlockEntityDrawContext, face: [[f32; 3]; 4], part: [[f32; 3]; 4], c: [u8; 3], tint: u32, add: [f32; 3], space: Option<&Space>, whole: bool) {
+    let lit = match (shaded(), space) {
+        // A screen has lights of its own.
+        (Shade::Full, _) | (_, None) => 1.0,
+        (Shade::Flat, _) => LIGHT,
+        (Shade::Turned, Some(s)) => turned(s, facing(face)),
+    };
+    let light = d.light();
+    let lamp = fx::lamp(light);
+    let sum = [0, 1, 2].map(|i| (c[i] as f32 / 255.0 * (tint >> (16 - 8 * i) & 0xFF) as f32 / 255.0 * lit * lamp[i] + add[i]).min(1.0));
+    let off = facing(face).map(|v| if whole { 0.0 } else if crate::MIRROR_FACES.load(std::sync::atomic::Ordering::Relaxed) { -v * 0.0006 } else { v * 0.0006 });
+    let part = part.map(|c| [0, 1, 2].map(|k| c[k] + off[k]));
+    let how = shaded();
+    shade(Shade::Full);
+    d.set_light(240 | 240 << 8);
+    let color = sum.iter().fold(0, |t, c| t << 8 | (c * 255.0).round() as u32);
+    crate::draw_plain(d, part, color);
+    d.set_light(light);
+    shade(how);
+}
+
+/// The part of a face between fractions `s` along and `t` down it.
+fn cut(c: [[f32; 3]; 4], s: [f32; 2], t: [f32; 2]) -> [[f32; 3]; 4] {
+    let [tl, bl, br, tr] = c;
+    let at = |s: f32, t: f32| [0, 1, 2].map(|k| (tl[k] * (1.0 - s) + tr[k] * s) * (1.0 - t) + (bl[k] * (1.0 - s) + br[k] * s) * t);
+    [at(s[0], t[0]), at(s[0], t[1]), at(s[1], t[1]), at(s[1], t[0])]
+}
+
+/// Adds the texture `shine` (at `over`, in fractions of it, past which it repeats) to a face
+/// where the hand or a screen shows it, texel by texel of the face's own (`mask`, at `uv`).
+pub fn gleam(d: &mut dyn BlockEntityDrawContext, corners: [[f32; 3]; 4], uv: [f32; 4], mask: &crate::Mask, tint: u32, over: [f32; 4], shine: &crate::Mask) -> u32 {
+    let hand = *HAND.lock().unwrap();
+    if hand.is_some() && seen_from_behind(corners) {
+        return 0;
+    }
+    let mut n = 0;
+    for [s0, s1, t0, t1] in solid_parts(mask, uv, true) {
+        let (s, t) = ((s0 + s1) * 0.5, (t0 + t1) * 0.5);
+        let at = |r: [f32; 4], m: &crate::Mask| [(r[0] + (r[2] - r[0]) * s) * m.w as f32, (r[1] + (r[3] - r[1]) * t) * m.h as f32].map(|v| v.floor() as i64);
+        let ([x, y], [u, v]) = (at(uv, mask), at(over, shine));
+        let Some(c) = mask.color(x, y) else { continue };
+        let Some(add) = shine.color(u.rem_euclid(shine.w as i64), v.rem_euclid(shine.h as i64)) else { continue };
+        brush(d, corners, cut(corners, [s0, s1], [t0, t1]), c, tint, add.map(|v| v as f32 / 255.0), hand.as_ref(), false);
+        n += 1;
+    }
+    n
+}
+
+/// A face cut where its texture (`uv` in fractions of it) starts over.
+pub fn turns(corners: [[f32; 3]; 4], uv: [f32; 4]) -> Vec<([[f32; 3]; 4], [f32; 4])> {
+    // Where along a side from `a` to `b` a whole number lies, its ends with them.
+    let stops = |a: f32, b: f32| {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut v = vec![0.0];
+        v.extend((lo.floor() as i32 + 1..=hi.ceil() as i32).map(|i| i as f32).filter(|i| *i > lo + 1e-4 && *i < hi - 1e-4).map(|i| (i - a) / (b - a)));
+        v.push(1.0);
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    let (across, down) = (stops(uv[0], uv[2]), stops(uv[1], uv[3]));
+    let mix = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let mut out = Vec::new();
+    for t in down.windows(2) {
+        for s in across.windows(2) {
+            out.push((cut(corners, [s[0], s[1]], [t[0], t[1]]), [mix(uv[0], uv[2], s[0]), mix(uv[1], uv[3], t[0]), mix(uv[0], uv[2], s[1]), mix(uv[1], uv[3], t[1])]));
+        }
+    }
+    out
 }
 
 /// `shine` for what is drawn as a model of its own.

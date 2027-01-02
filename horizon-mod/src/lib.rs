@@ -53,20 +53,14 @@ mod things;
 mod voices;
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-
-
-
 use mod_api::{
-    self, ClientHost, ClientTickPostEvent, DrawContext, Flow, Hand, Hooks, Identifier, KeyConflictContext,
-    KeyRegistration, PackType, Registrar, RegistrationContext, RenderHandEvent, RenderPlayerPreEvent,
+    self, ClientHost, ClientTickPostEvent, Flow, Hand, Hooks, Identifier,
+    PackType, Registrar, RegistrationContext, RenderHandEvent, RenderPlayerPreEvent,
     InteractionKeyMappingTriggeredEvent,
-    CommandEvent, RegisterClientCommandsEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
-    ScreenRenderPostEvent, ScreenView,
 };
 
 #[allow(unused_imports)]
@@ -217,6 +211,10 @@ struct GameState {
     /// Per hand: a held potion's (or splash/lingering potion's) Bedrock potion aux, which A&S
     /// picks the liquid texture by (`v.ggcegi`). None for other items.
     potion: [Option<f64>; 2],
+    /// What the head wears that is no armour (`hat`).
+    hat: Option<mod_api::ItemStack>,
+    /// What both hands hold.
+    stacks: [Option<mod_api::ItemStack>; 2],
     carried: Carried,
 }
 
@@ -334,6 +332,8 @@ impl GameState {
             partial: (t * 20.0).fract(),
             walk_pos: None,
             potion: [None; 2],
+            hat: None,
+            stacks: [None, None],
             carried: Carried::default(),
         }
     }
@@ -588,11 +588,11 @@ impl molang::Host for GameState {
                 Value::Num(p[axis.clamp(0.0, 2.0) as usize])
             }
             "is_item_name_any" => {
-                let held = slot_item(args.first());
+                let held = pack::bedrock_item(slot_item(args.first()));
                 Value::bool(args.iter().skip(1).any(|a| matches!(a, Value::Str(s) if &**s == held)))
             }
             "get_equipped_item_name" => {
-                let held = slot_item(args.first());
+                let held = pack::bedrock_item(slot_item(args.first()));
                 Value::Str(held.rsplit(':').next().unwrap_or("").into())
             }
             "is_item_equipped" => Value::bool(!slot_item(args.first()).is_empty()),
@@ -1122,7 +1122,8 @@ impl Tex {
 /// `opaque` is whether the material ignores texture alpha (then a shipped opaque copy is used).
 fn tex_for(texture: &str, own: &std::collections::HashMap<String, [f32; 3]>, opaque: bool) -> Tex {
     let key = texture.to_ascii_lowercase();
-    if let Some(&[w, h, flag]) = own.get(&key) {
+    let key = key.trim_end_matches(".png");
+    if let Some(&[w, h, flag]) = own.get(key) {
         let variant = if opaque && flag == 2.0 { "__o" } else { "" };
         return Tex { sprite: format!("{NS}:entity/{}{variant}", key.trim_start_matches("textures/")), size: Some([w, h]), tiles: Vec::new() };
     }
@@ -1137,6 +1138,12 @@ fn tex_for(texture: &str, own: &std::collections::HashMap<String, [f32; 3]>, opa
         "entity/shield/shield_base_nopattern".to_string()
     } else if rest == "entity/trident" {
         "entity/trident/trident".to_string()
+    } else if let Some(r) = rest.strip_prefix("entity/skulls/") {
+        // Bedrock has pictures of their own for skulls, the same as the mobs' heads.
+        match r {
+            r @ ("skeleton" | "wither_skeleton") => format!("entity/skeleton/{r}"),
+            r => format!("entity/{r}/{r}"),
+        }
     } else if let Some(r) = rest.strip_prefix("items/") {
         // Bedrock's tool textures keep the old names (`gold_sword`, `wood_axe`); Java renamed
         // them `golden_` / `wooden_`.
@@ -1296,6 +1303,8 @@ fn scale_uv(uv: [f32; 4], size: [f32; 2], geo_size: [f32; 2]) -> [f32; 4] {
 fn face_uv(tex: &Tex, uv: [f32; 4], geo_size: [f32; 2]) -> (std::borrow::Cow<'_, str>, [f32; 4]) {
     let Some(size) = tex.size else {
         let [w, h] = geo_size;
+        // Bedrock's zombie skull is half as tall as Java's zombie.
+        let h = if tex.sprite == "entity/zombie/zombie" && w == 2.0 * h { w } else { h };
         return (tex.sprite.as_str().into(), [uv[0] * 16.0 / w, uv[1] * 16.0 / h, uv[2] * 16.0 / w, uv[3] * 16.0 / h]);
     };
     face_uv_px(tex, scale_uv(uv, size, geo_size), size)
@@ -1889,7 +1898,7 @@ pub(crate) fn draw_model(
         None
     } else if look.iter().any(|l| l.flags.glint) {
         glow::peak(&loaded.materials, draw.textures.get(1))
-    } else if !draw.materials.is_empty() && draw.materials.iter().all(|(_, m)| m == "entity_alphatest") && !is_held_armor_draw(draw) {
+    } else if !draw.materials.is_empty() && draw.materials.iter().all(|(_, m)| m == "entity_alphatest") {
         // Plain in Bedrock on an enchanted item too, like the arrow in a crossbow.
         None
     } else {
@@ -1938,6 +1947,12 @@ pub(crate) fn draw_model(
         && first_shell.is_some_and(|s| s > 0 && (0..geo.bones.len()).filter(shown).all(|b| look[b].flags.blend && !look[b].flags.outline && geo.bones[b].inside_out == (b >= s)));
     let light = d.light();
     let anim_uv = uv_anim(draw, geo_size);
+    if is_held_armor_draw(draw) {
+        let flat = (0..look.len()).find(|&b| !info[b].0).is_some_and(|b| look[b].flags.flat);
+        HELD_PIECE.set((pics.low.clone(), tint, flat));
+    }
+    // Only the world has an adding pass: elsewhere the shine is painted with what it lies over.
+    let under = (is_held_armor_shine(draw) && !glow::in_world()).then(|| HELD_PIECE.with_borrow(|h| h.clone()));
     // A player's morph that glows (the allay): its glowing texels again, fully lit, as on mobs.
     let aglow = pics.glows.as_ref().filter(|_| !lit && draw.controller.starts_with("controller.render.player."));
     if look.iter().any(|l| l.flags.mark) {
@@ -1965,6 +1980,21 @@ pub(crate) fn draw_model(
         }
         let auv = if f.moves { anim_uv(uv) } else { uv };
         let part = [auv[0] / geo_size[0], auv[1] / geo_size[1], auv[2] / geo_size[0], auv[3] / geo_size[1]];
+        if let Some((piece, tint, flat)) = &under {
+            if let (Some(m), Some(shine)) = (loaded.masks.get(piece), loaded.masks.get(&pics.low)) {
+                glow::shade(if *flat { glow::Shade::Flat } else { glow::Shade::Turned });
+                let own = [uv[0] / geo_size[0], uv[1] / geo_size[1], uv[2] / geo_size[0], uv[3] / geo_size[1]];
+                n += glow::gleam(&mut *d, placed, own, m, *tint, part, shine);
+            }
+            return;
+        }
+        if f.add && is_held_armor_shine(draw) {
+            // Its texture repeats, and a layer holds one turn of it.
+            for (c, part) in glow::turns(placed, part) {
+                n += glow::face(c, part, &pics.low, paint(tint), None, f, inside) as u32;
+            }
+            return;
+        }
         let shell = faded && inside;
         if shell && glow::seen_from_behind(placed) {
             return;
@@ -2322,123 +2352,17 @@ fn draw_ring(d: &mut dyn mod_api::BlockEntityDrawContext, loaded: &Loaded, draw:
     n
 }
 
-// ---------------------------------------------------------------- first-person tuning
+// ---------------------------------------------------------------- first-person base
 //
 // Bedrock places the first-person player model at the camera (no Java-style yaw-45 or item
 // scale): the entity scale (0.9375) applies to arm and attachables alike, and the arm/item
 // bones are posed by the pack's own first-person animations. The base offset exists only for
 // the game's own conventions (Horizon's render-hand view space); the model's own space faces
 // +z while the view looks down -z, so it is turned half round first.
-//
-// The values are tweakable live from the F9 screen (and persisted to `%TEMP%\ans-hand.txt`
-// so a console run or a future default can read them). Each group is
-// `tx ty tz yaw pitch roll scale`; translations are view-space blocks, rotations degrees and
-// scale multiplies the model's pixels.
+// `tx ty tz yaw pitch roll scale`: view-space blocks, degrees, and a multiplier of the model's pixels.
 
-const TUNE_ID: &str = "actions_and_stuff";
 // The model's origin is the player's feet: the eye is 1.62 blocks up.
 const HAND_DEFAULT: [f32; 7] = [0.0, -1.62, 0.0, 0.0, 0.0, 0.0, 0.9375];
-const MACE_DEFAULT: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-
-struct SliderDef {
-    label: &'static str,
-    min: f32,
-    max: f32,
-    /// Translations print with three decimals; angles and scale with two.
-    unit: &'static str,
-}
-
-const SLIDERS: [SliderDef; 14] = [
-    SliderDef { label: "X", min: -1.5, max: 1.5, unit: "" },
-    SliderDef { label: "Y", min: -2.0, max: 1.0, unit: "" },
-    SliderDef { label: "Z", min: -1.5, max: 1.5, unit: "" },
-    SliderDef { label: "Yaw", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Pitch", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Roll", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Scale", min: 0.25, max: 2.0, unit: "" },
-    SliderDef { label: "X", min: -1.0, max: 1.0, unit: "" },
-    SliderDef { label: "Y", min: -1.0, max: 1.0, unit: "" },
-    SliderDef { label: "Z", min: -1.0, max: 1.0, unit: "" },
-    SliderDef { label: "Yaw", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Pitch", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Roll", min: -180.0, max: 180.0, unit: "°" },
-    SliderDef { label: "Scale", min: 0.25, max: 2.0, unit: "" },
-];
-
-#[derive(Clone, Copy)]
-struct Tuning {
-    hand: [f32; 7],
-    mace: [f32; 7],
-}
-
-impl Tuning {
-    const DEFAULT: Tuning = Tuning { hand: HAND_DEFAULT, mace: MACE_DEFAULT };
-}
-
-static TUNE: Mutex<Tuning> = Mutex::new(Tuning::DEFAULT);
-/// The tuning file's last seen modification, so an outside edit applies live too.
-static TUNE_MTIME: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
-/// The slider being dragged, or -1: 0..6 the hand, 7..13 the mace.
-static DRAG: AtomicI32 = AtomicI32::new(-1);
-
-fn tune_file() -> std::path::PathBuf {
-    std::env::temp_dir().join("ans-hand.txt")
-}
-
-fn parse_tuning(text: &str) -> Option<Tuning> {
-    let v: Vec<f32> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-    if v.len() < 14 || v.iter().any(|f| !f.is_finite()) {
-        return None;
-    }
-    let mut t = Tuning::DEFAULT;
-    t.hand.copy_from_slice(&v[0..7]);
-    t.mace.copy_from_slice(&v[7..14]);
-    Some(t)
-}
-
-fn tune() -> Tuning {
-    let mtime = std::fs::metadata(tune_file()).and_then(|m| m.modified()).ok();
-    {
-        let mut last = TUNE_MTIME.lock().unwrap();
-        if mtime != *last {
-            *last = mtime;
-            if mtime.is_some() {
-                if let Ok(text) = std::fs::read_to_string(tune_file()) {
-                    if let Some(t) = parse_tuning(&text) {
-                        *TUNE.lock().unwrap() = t;
-                    }
-                }
-            }
-        }
-    }
-    *TUNE.lock().unwrap()
-}
-
-fn save_tuning(t: &Tuning) {
-    let mut all = [0.0f32; 14];
-    all[..7].copy_from_slice(&t.hand);
-    all[7..].copy_from_slice(&t.mace);
-    let line = all.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ");
-    let _ = std::fs::write(tune_file(), line);
-}
-
-fn tuning_value(t: &Tuning, i: usize) -> f32 {
-    if i < 7 { t.hand[i] } else { t.mace[i - 7] }
-}
-
-fn set_slider(i: usize, value: f32) {
-    let mut t = *TUNE.lock().unwrap();
-    let v = value.clamp(SLIDERS[i].min, SLIDERS[i].max);
-    if i < 7 { t.hand[i] = v } else { t.mace[i - 7] = v }
-    *TUNE.lock().unwrap() = t;
-    save_tuning(&t);
-}
-
-fn reset_tuning() {
-    *TUNE.lock().unwrap() = Tuning::DEFAULT;
-    save_tuning(&Tuning::DEFAULT);
-    DRAG.store(-1, Ordering::Relaxed);
-}
 
 /// The hand's base matrix: model pixels to view blocks.
 fn hand_matrix(h: &[f32; 7]) -> geo::Mat4 {
@@ -2447,87 +2371,6 @@ fn hand_matrix(h: &[f32; 7]) -> geo::Mat4 {
         .mul(&geo::Mat4::euler_zyx([h[4], h[3], h[5]]))
         .mul(&geo::Mat4::scale([s / 16.0, s / 16.0, s / 16.0]))
         .mul(&geo::Mat4::euler_zyx([0.0, 180.0, 0.0]))
-}
-
-// --- the tuning screen ---------------------------------------------------------------
-
-struct MenuLayout {
-    o: [f32; 2],
-    w: f32,
-    h: f32,
-    col_w: f32,
-    row_h: f32,
-    track: f32,
-}
-
-/// A layout that fits the game's GUI scale: two columns of seven rows, shrunk to the window.
-fn menu_layout(size: [f32; 2]) -> MenuLayout {
-    let w = (size[0] - 8.0).min(700.0);
-    let h = (size[1] - 8.0).min(340.0);
-    let o = [((size[0] - w) * 0.5).max(4.0), ((size[1] - h) * 0.5).max(4.0)];
-    let col_w = (w - 12.0) * 0.5;
-    MenuLayout {
-        o,
-        w,
-        h,
-        col_w,
-        row_h: ((h - 96.0) / 7.0).clamp(16.0, 27.0),
-        track: (col_w - 104.0).max(48.0),
-    }
-}
-
-fn row_y(l: &MenuLayout, row: usize) -> f32 {
-    l.o[1] + 42.0 + row as f32 * l.row_h
-}
-
-/// The full clickable area of slider `i` (a group is 7 rows in its own column).
-fn slider_rect(l: &MenuLayout, i: usize) -> [f32; 4] {
-    let col = (i / 7) as f32;
-    let row = i % 7;
-    let x = l.o[0] + 6.0 + col * l.col_w + 40.0;
-    [x, row_y(l, row) - 3.0, l.track, (l.row_h - 4.0).clamp(10.0, 18.0)]
-}
-
-fn reset_rect(l: &MenuLayout) -> [f32; 4] {
-    [l.o[0] + l.w * 0.5 - 60.0, l.o[1] + l.h - 42.0, 120.0, 20.0]
-}
-
-fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
-    p[0] >= r[0] && p[0] <= r[0] + r[2] && p[1] >= r[1] && p[1] <= r[1] + r[3]
-}
-
-fn draw_menu(draw: &mut dyn DrawContext, t: &Tuning) {
-    let l = menu_layout(draw.size());
-    let o = l.o;
-    // See-through: the hand and mace stay visible behind the sliders.
-    draw.fill([o[0] - 2.0, o[1] - 2.0, l.w + 4.0, l.h + 4.0], 0x6005070C);
-    draw.fill([o[0], o[1], l.w, l.h], 0x3A10141E);
-    draw.fill([o[0], o[1], l.w, 2.0], 0xB056627F);
-    draw.text("Actions & Stuff - hand tuning", [o[0] + 8.0, o[1] + 7.0], 0xFFFFFFFF, true);
-    draw.text("HAND", [o[0] + 8.0, o[1] + 26.0], 0xFF93A3C9, true);
-    draw.text("MACE", [o[0] + 6.0 + l.col_w, o[1] + 26.0], 0xFF93A3C9, true);
-    for i in 0..SLIDERS.len() {
-        let r = slider_rect(&l, i);
-        let def = &SLIDERS[i];
-        let v = tuning_value(t, i);
-        let frac = ((v - def.min) / (def.max - def.min)).clamp(0.0, 1.0);
-        let cy = r[1] + r[3] * 0.5;
-        draw.text(def.label, [r[0] - 38.0, cy - 4.0], 0xFFCFD6E6, true);
-        draw.fill([r[0], cy - 3.0, r[2], 6.0], 0xFF343B4F);
-        draw.fill([r[0], cy - 3.0, r[2] * frac, 6.0], 0xFF5C7BD9);
-        draw.fill([r[0] + r[2] * frac - 3.0, cy - 8.0, 6.0, 16.0], 0xFFEDF1FF);
-        let value = if def.unit.is_empty() { format!("{v:.2}") } else { format!("{v:.1}{}", def.unit) };
-        draw.text(&value, [r[0] + r[2] + 6.0, cy - 4.0], 0xFFCFD6E6, true);
-    }
-    let b = reset_rect(&l);
-    draw.fill(b, 0xFF2A3044);
-    let rw = draw.text_width("Reset");
-    draw.text("Reset", [b[0] + (b[2] - rw) * 0.5, b[1] + 6.0], 0xFFEDF1FF, true);
-    draw.text("Drag a slider - R resets - Esc closes", [o[0] + 8.0, b[1] + b[3] + 4.0], 0xFF7E89A6, true);
-}
-
-fn screen_size(event: &ScreenView<'_>) -> [f32; 2] {
-    [event.rect[2], event.rect[3]]
 }
 
 pub(crate) fn item_id(s: &mod_api::ItemStack) -> String {
@@ -2839,6 +2682,50 @@ pub(crate) fn draw_worn_piece(
     total
 }
 
+/// A worn head item that is no armour: a pumpkin, a skull, whatever a server puts there.
+pub(crate) fn hat(head: Option<&mod_api::ItemStack>) -> Option<mod_api::ItemStack> {
+    head.filter(|st| !matches!(item_id(st).as_str(), "" | "minecraft:air") && armor_texture_type(&item_id(st)) == -1.0).cloned()
+}
+
+/// Whether a held stack has a look of its own: a player's head with a face, or a model a server
+/// gave it.
+fn own_model(st: &mod_api::ItemStack) -> bool {
+    st.components().is_some_and(|c| c.as_nbt().keys().any(|k| ["minecraft:profile", "minecraft:item_model"].iter().any(|n| k.0.iter().copied().eq(n.encode_utf16()))))
+}
+
+/// The attachable A&S has for it. None: it is drawn as Java does, as a player's head with a face
+/// of its own is, or what a server gave a model of its own.
+pub(crate) fn hat_attachable(pack: &pack::Pack, st: &mod_api::ItemStack, owner: &str) -> Option<String> {
+    let id = item_id(st);
+    // Bedrock has no banner on a player's head.
+    if id.ends_with("_banner") {
+        return None;
+    }
+    let looks = |k: &str| matches!(k, "minecraft:profile" | "minecraft:item_model" | "minecraft:custom_model_data");
+    if st.components().is_some_and(|c| c.as_nbt().iter().any(|(k, _)| looks(&String::from_utf16_lossy(&k.0)))) {
+        return None;
+    }
+    pack.attachable_of(&id, owner).map(|_| id)
+}
+
+/// Draws a hat's attachable on the head of the wearer's humanoid, its bound bone hung on the
+/// head as a held item's is on the hand (`run_view`). Returns the faces drawn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_hat(d: &mut dyn mod_api::BlockEntityDrawContext, loaded: &Loaded, apose: &mut pose::Pose, adraws: &[runner::Draw], pgeo: &geo::Geometry, pmats: &[geo::Mat4], base: &geo::Mat4, foil: bool) -> u32 {
+    let Some(&b) = pgeo.by_key.get("head") else { return 0 };
+    let pv = pgeo.bones[b].pivot;
+    let mut n = 0;
+    for dr in adraws {
+        let Some(geo) = loaded.pack.geometries.get(&dr.geometry).cloned() else { continue };
+        let top = geo.bones.iter().find(|b| b.binding.is_some()).is_none_or(|b| b.parent.is_none());
+        let root = pmats[b].mul(&geo::Mat4::translate(if top { [pv[0], pv[1] - 24.0, pv[2]] } else { pv }));
+        apose.entity_root = Some(root);
+        let tf = base.mul(&root);
+        n += draw_model(&mut *d, loaded, &geo, &geo.bone_matrices(apose), dr, &|p| tf.point(p), foil).0;
+    }
+    n
+}
+
 fn armor_texture_type(id: &str) -> f64 {
     let name = id.rsplit(':').next().unwrap_or(id);
     let tier = name.split('_').next().unwrap_or("");
@@ -3042,7 +2929,12 @@ pub(crate) fn armor_trim(st: &mod_api::ItemStack) -> Option<(u8, u8)> {
 /// index their liquid texture with. 0 (water) when it has no or an unknown potion; None for
 /// other items.
 pub(crate) fn potion_aux(st: &mod_api::ItemStack) -> Option<f64> {
-    if !matches!(item_id(st).as_str(), "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion") {
+    let item = item_id(st);
+    if let Some(dye) = pack::bedrock_dye(&item) {
+        return Some(dye as f64);
+    }
+    let arrow = item == "minecraft:tipped_arrow";
+    if !arrow && !matches!(item.as_str(), "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion") {
         return None;
     }
     let id = st.components().and_then(|c| {
@@ -3057,7 +2949,7 @@ pub(crate) fn potion_aux(st: &mod_api::ItemStack) -> Option<f64> {
             _ => None,
         }
     });
-    Some(id.and_then(|id| crate::pack::bedrock_potion_id(&id)).unwrap_or(0) as f64)
+    Some(id.and_then(|id| crate::pack::bedrock_potion_id(&id)).unwrap_or(0) as f64 + arrow as u8 as f64)
 }
 
 /// Both of the local player's hands' `potion_aux`.
@@ -3630,7 +3522,7 @@ fn run_view(
     // custom hand pose (`v.oreville_mainhand_visible`, `_offhand_visible`, ...). The player's
     // `pre_animation` decays those every frame, so this runs before it.
     for i in 0..2 {
-        if ids[i].is_empty() {
+        if ids[i].is_empty() || game.stacks[i].as_ref().is_some_and(own_model) {
             view.items[i] = None;
             continue;
         }
@@ -3646,7 +3538,7 @@ fn run_view(
                 // game draws the first-person map).
                 _ => pack
                     .attachables
-                    .get(&ids[i])
+                    .get(pack::bedrock_item(&ids[i]))
                     .or_else(|| pack.attachables.get(&format!("{}.item", ids[i])))
                     .cloned()
                     .or_else(|| sprite_def(loaded, &ids[i])),
@@ -3666,12 +3558,13 @@ fn run_view(
     const ARMOR_SLOTS: [&str; 4] = ["head", "chest", "legs", "feet"];
     for s in 0..4 {
         let want = if game.mv.invisible && game.first_person { None } else { worn_armor_attachable(s, game.mv.armor_ids[s], true) };
+        let want = want.or_else(|| hat_attachable(&pack, game.hat.as_ref().filter(|_| s == 0 && !game.first_person)?, "minecraft:player"));
         let Some(id) = want else {
             view.armor[s] = None;
             continue;
         };
         if view.armor[s].as_ref().map(|(have, _)| have != &id).unwrap_or(true) {
-            view.armor[s] = pack.attachables.get(&id).cloned().map(|def| (id.clone(), Runner::new(pack.clone(), def)));
+            view.armor[s] = pack.attachable_of(&id, "minecraft:player").map(|def| (id.clone(), Runner::new(pack.clone(), def)));
         }
         if let Some((_, r)) = view.armor[s].as_mut() {
             game.slot = ARMOR_SLOTS[s];
@@ -3691,6 +3584,9 @@ fn run_view(
     // A&S's player copies the held item's aux into `v.ggcegi` from Bedrock's UI (`t.aux_data`,
     // which the mod never sets); its potions read it from there. The main hand's, as Bedrock.
     player.set_var("ggcegi", game.potion[0].unwrap_or(0.0));
+    // From there too, whether the main hand's item is enchanted: a held armour piece shows A&S's
+    // shine and outline by it.
+    player.set_var("goiapv", enchanted[0] as u8 as f64);
     let pose = player.frame(game, dt);
     let fired = queue_sounds(&mut player, None);
     if let Some(at) = stage.as_ref().and_then(|s| Some((s.id, s.host.entity(s.id)?.position(s.host)?))) {
@@ -3786,14 +3682,11 @@ fn run_view(
                 }
             }
         }
-        // A held armour piece is the player's own draw (controller ryfpdk): it takes the main
-        // hand's glint.
-        let glint = enchanted[0] && is_held_armor_draw(dr);
         // An invisible player's own body is not drawn, what they hold and wear is (Java).
-        if game.mv.invisible && !is_held_armor_draw(dr) {
+        if game.mv.invisible && !is_held_armor(dr) {
             continue;
         }
-        let (n, refused, spr) = draw_model(&mut *d, loaded, &geo, &mats, dr, &|p| base.point(p), glint);
+        let (n, refused, spr) = draw_model(&mut *d, loaded, &geo, &mats, dr, &|p| base.point(p), false);
         note(&dr.controller, &dr.geometry);
         if want {
             report.push(format!("{} {}: drawn {n} refused {refused} {spr}", dr.controller, dr.geometry));
@@ -3819,7 +3712,15 @@ fn run_view(
     game.owner = std::mem::take(player.vars_mut());
     for i in 0..2 {
         let Some((bone_m, pv)) = item_bones[i] else { continue };
-        let Some((_, r)) = view.items[i].as_mut() else { continue };
+        let Some((_, r)) = view.items[i].as_mut() else {
+            if let Some(st) = game.stacks[i].as_ref().filter(|_| !ids[i].is_empty() && !held_by_player(&ids[i])) {
+                let ok = mobs::draw_java_held(&mut *d, st, &base.mul(&bone_m).mul(&geo::Mat4::translate(pv)), i == 1);
+                if want {
+                    report.push(format!("item[{i}] the game's own: {ok}"));
+                }
+            }
+            continue;
+        };
         game.slot = SLOTS[i];
         game.attached = true;
         let t_engine = std::time::Instant::now();
@@ -3886,6 +3787,7 @@ fn run_view(
             let owner = std::mem::take(&mut game.owner);
             game.slot = "main_hand";
             m.set_var("attack_time", 0.0);
+            m.set_var("goiapv", enchanted[1] as u8 as f64);
             m.set_var("variable.attack_time", 0.0);
             engine_vars(m, game, false);
             m.hurt = game.mv.hurt_ticks > 0.0 || game.mv.death_ticks > 0.0;
@@ -3900,13 +3802,12 @@ fn run_view(
             MIRROR_FACES.store(true, Ordering::Relaxed);
             for dr in &mdraws {
                 let arm = game.first_person && dr.controller == "controller.render.player.first_person";
-                if !arm && !is_held_armor_draw(dr) {
+                if !arm && !is_held_armor(dr) {
                     continue;
                 }
                 let id = if SLIM.load(Ordering::Relaxed) && dr.geometry == "geometry.humanoid.custom" { "geometry.humanoid.customSlim" } else { dr.geometry.as_str() };
                 let Some(geo) = pack.geometries.get(id).or_else(|| pack.geometries.get(&dr.geometry)).cloned() else { continue };
-                let glint = enchanted[1] && !arm;
-                let (drawn, refused, spr) = draw_model(&mut *d, loaded, &geo, &geo.bone_matrices(&mpose), dr, &mirrored, glint);
+                let (drawn, refused, spr) = draw_model(&mut *d, loaded, &geo, &geo.bone_matrices(&mpose), dr, &mirrored, false);
                 note(&dr.controller, &dr.geometry);
                 if want {
                     report.push(format!("off-hand mirror {} {}: drawn {drawn} refused {refused} {spr}", dr.controller, dr.geometry));
@@ -3925,10 +3826,17 @@ fn run_view(
             game.slot = ARMOR_SLOTS[s];
             game.attached = true;
             let t_engine = std::time::Instant::now();
-            let apose = r.frame(game, dt);
+            let mut apose = r.frame(game, dt);
             let adraws = r.render(game);
             add_time(4, t_engine);
             game.attached = false;
+            if s == 0 && game.hat.is_some() {
+                let drawn = draw_hat(&mut *d, loaded, &mut apose, &adraws, pgeo, pmats, base, game.mv.armor_glint[0]);
+                if want {
+                    report.push(format!("hat: drawn {drawn} of {} draws", adraws.len()));
+                }
+                continue;
+            }
             draw_worn_piece(&mut *d, loaded, s, &game.mv, &apose, &adraws, pgeo, pmats, base, game.first_person, &mut |key, dr, drawn, refused, spr| {
                 note(&dr.controller, &dr.geometry);
                 if want {
@@ -3937,6 +3845,9 @@ fn run_view(
             });
         }
         game.slot = "main_hand";
+        if let Some(st) = game.hat.as_ref().filter(|_| view.armor[0].is_none() && !game.first_person) {
+            mobs::draw_java_hat(&mut *d, st, pgeo, pmats, base);
+        }
     }
     // A worn elytra (armour texture type 5 in the chest slot): Bedrock's game runs its
     // attachable on the wearer, its `body` bone following the wearer's body. A&S's
@@ -4139,6 +4050,8 @@ fn draw_other(host: &dyn ClientHost, mob: &mod_api::MobRender<'_>, name: Option<
         let mut game = GameState::new(t, &ids, mv, [1.0, 1.0], false, [mob.pitch as f64, mob.head_yaw as f64], &loaded.pack);
         game.charged = charged;
         game.potion = hand_potions(&worn);
+        game.stacks = [worn[4].clone(), worn[5].clone()];
+        game.hat = hat(worn[0].as_ref());
         (game.name, game.vehicle) = who(host);
         game.body_yaw = mob.body_yaw as f64;
         game.hurt_time = mob.hurt_time as f64;
@@ -4205,6 +4118,22 @@ fn is_held_armor_draw(dr: &runner::Draw) -> bool {
     dr.controller == "controller.render.oreville_ans.ryfpdk"
 }
 
+/// The shine A&S lays over an enchanted piece held so.
+fn is_held_armor_shine(dr: &runner::Draw) -> bool {
+    dr.controller == "controller.render.oreville_ans.ieaaxo"
+}
+
+/// Whether this is a held piece, its shine or its outline.
+fn is_held_armor(dr: &runner::Draw) -> bool {
+    is_held_armor_draw(dr) || is_held_armor_shine(dr) || dr.controller == "controller.render.oreville_ans.nnryoa"
+}
+
+thread_local! {
+    /// The held piece last drawn, which its shine goes over: its texture, its tint and whether it
+    /// is lit the same all round.
+    static HELD_PIECE: std::cell::RefCell<(String, u32, bool)> = const { std::cell::RefCell::new((String::new(), 0xFFFFFF, false)) };
+}
+
 /// An item A&S has no attachable for (the fishing rod, maps, new items): Bedrock draws its
 /// flat sprite in the hand. Uses A&S's wooden shovel attachable (posed by its generic
 /// held-item animations) drawing a flat plate of the item's own Java texture, when the bundle
@@ -4253,11 +4182,6 @@ struct Mod;
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         settings::register(r);
-        r.register_key_mapping(
-            KeyRegistration::new("tune", "key.keyboard.f9")
-                .label("Actions & Stuff tuning")
-                .context(KeyConflictContext::InGame),
-        );
     }
 
     /// A setting changed on the mod's page in Options > Mods.
@@ -4351,21 +4275,6 @@ impl Hooks for Mod {
         skies::resolve(host);
     }
 
-    fn register_client_commands(&self, _host: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
-        event.commands.push(mod_api::Command::new("ansmenu"));
-    }
-
-    fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
-        if event.command.trim() != "ansmenu" {
-            return Flow::Continue;
-        }
-        if host.mod_screen_open(TUNE_ID) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
-    }
-
     fn entity_constructing(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::EntityConstructingEvent<'_>) {
         if let (mod_api::HostSide::Client(_), mod_api::Holder::Entity(id)) = (host, &event.holder) {
             things::note(*id, event.kind);
@@ -4388,86 +4297,6 @@ impl Hooks for Mod {
         if !mod_off() && skies::tick(host) {
             host.refresh_biome_colors();
         }
-        if host.consume_click(TUNE_ID, "tune") {
-            let open = host.mod_screen() == Some(TUNE_ID);
-            if open {
-                host.mod_screen_close(TUNE_ID);
-            } else {
-                host.mod_screen_open(TUNE_ID);
-            }
-        }
-    }
-
-    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if host.mod_screen() != Some(TUNE_ID) {
-            return;
-        }
-        draw_menu(event.draw, &tune());
-    }
-
-    fn screen_mouse_button_pressed_pre(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
-    ) -> Flow {
-        if host.mod_screen() != Some(TUNE_ID) {
-            return Flow::Continue;
-        }
-        if event.button != 0 {
-            return Flow::Cancel;
-        }
-        let m = event.screen.mouse;
-        let l = menu_layout(screen_size(event.screen));
-        if inside(reset_rect(&l), m) {
-            reset_tuning();
-            return Flow::Cancel;
-        }
-        for i in 0..SLIDERS.len() {
-            let r = slider_rect(&l, i);
-            if inside(r, m) {
-                let def = &SLIDERS[i];
-                let frac = ((m[0] - r[0]) / r[2]).clamp(0.0, 1.0);
-                set_slider(i, def.min + frac * (def.max - def.min));
-                DRAG.store(i as i32, Ordering::Relaxed);
-                return Flow::Cancel;
-            }
-        }
-        Flow::Cancel
-    }
-
-    fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
-        if host.mod_screen() != Some(TUNE_ID) {
-            return Flow::Continue;
-        }
-        let i = DRAG.load(Ordering::Relaxed);
-        if i >= 0 {
-            let idx = i as usize;
-            let def = &SLIDERS[idx];
-            let track = menu_layout(screen_size(event.screen)).track;
-            let v = tuning_value(&tune(), idx) + event.delta[0] / track * (def.max - def.min);
-            set_slider(idx, v);
-        }
-        Flow::Cancel
-    }
-
-    fn screen_mouse_button_released_pre(
-        &self,
-        host: &dyn ClientHost,
-        _event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-    ) -> Flow {
-        if host.mod_screen() != Some(TUNE_ID) {
-            return Flow::Continue;
-        }
-        DRAG.store(-1, Ordering::Relaxed);
-        Flow::Cancel
-    }
-
-    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
-        if host.mod_screen() != Some(TUNE_ID) || event.key != "key.keyboard.r" {
-            return Flow::Continue;
-        }
-        reset_tuning();
-        Flow::Cancel
     }
 
     fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
@@ -4518,9 +4347,12 @@ impl Hooks for Mod {
         game.charged = charged;
         let t_gear = Instant::now();
         game.potion = hand_potions(&worn);
+        game.stacks = [worn[4].clone(), worn[5].clone()];
+        game.hat = hat(worn[0].as_ref());
         game.carried = carried(host, &worn);
         if host.local_player().is_none() {
             game.potion[0] = event.render.stack.and_then(potion_aux);
+            game.stacks[0] = event.render.stack.cloned();
         }
         (game.name, game.vehicle) = who(host);
         add_time(7, t_gear);
@@ -4664,8 +4496,8 @@ impl Hooks for Mod {
         if !event.who.local {
             return draw_other(host, mob, Some(event.who.name), &mut *event.draw);
         }
-        // The inventory draws the player through this hook too: whenever first person is on, and
-        // in third person at a whole tick (`InventoryScreen` asks for the state at 1).
+        // The inventory draws the player through this hook too (src/mixins/preview.rs): whenever
+        // first person is on, and in third person at a whole tick, which it asks the state at.
         let doll = host.camera_type().is_first_person() || mob.partial >= 1.0;
         let mut guard = LOADED.lock().unwrap();
         let Some(loaded) = guard.as_mut() else { return Flow::Continue };
@@ -4698,6 +4530,8 @@ impl Hooks for Mod {
         game.charged = charged;
         let t_gear = Instant::now();
         game.potion = hand_potions(&worn);
+        game.stacks = [worn[4].clone(), worn[5].clone()];
+        game.hat = hat(worn[0].as_ref());
         game.carried = carried(host, &worn);
         (game.name, game.vehicle) = who(host);
         add_time(7, t_gear);
@@ -4724,6 +4558,9 @@ impl Hooks for Mod {
         }
         let mut view = std::mem::replace(if doll { &mut loaded.doll } else { &mut loaded.tp }, View::new());
         IN_UI.store(doll, Ordering::Relaxed);
+        if doll {
+            glow::on_screen(mob.body_yaw, mob.pitch);
+        }
         let stage = (!doll).then(|| {
             let space = fx::Space::body(fx::smooth(mob.id, mv.position, mob.partial as f64), mob.body_yaw as f64);
             Stage { host, id: mob.id, body: (base, space), draw: space }
